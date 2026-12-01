@@ -91,7 +91,7 @@
 				| {ok, ServiceRating, Rated}
 				| {error, Reason}
 				| {error, Reason, SessionList},
-%				| {error, Reason, SessionList, Rated},
+				| {error, Reason, SessionList, Rated},
 		ServiceRating :: [mscc_result()],
 		Rated :: [#rated{}],
 		SessionList :: [{TS :: pos_integer(), SessionAttributes}],
@@ -120,10 +120,11 @@
 %% 	A successful request returns `{ok, ServiceRating}', or
 %% 	`{ok, ServiceRating, Rated}' when `Flag' is `final' or `event'.
 %%
-%% 	A failed request returns `{error, Reason}' or
-%% 	`{error, Reason, SessionList}' when `Reason' is
-%% 	`out_of_credit' or `end_user_service_denied' in which
-%% 	case `SessionList' identifies the set of active sessions
+%% 	A failed request returns `{error, Reason}',
+%% 	`{error, Reason, SessionList}' or
+%% 	`{error, Reason, SessionList, Rated}'.
+%% 	When `Reason' is `out_of_credit' or `end_user_service_denied'
+%% 	`SessionList' identifies the set of active sessions
 %% 	for the current `SubscriberID', which may be used to initiate
 %% 	re-authenticate or session terminate requests.
 %%

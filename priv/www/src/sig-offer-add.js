@@ -612,6 +612,12 @@ class offerAdd extends PolymerElement {
 									Charging Key (Rating Group) specific to this Product Offering Price.
 								</paper-tooltip>
 							</div>
+							<div>
+								<paper-checkbox
+										checked="{{priceSignificant}}">
+									Significant
+								</paper-checkbox>
+							</div>
 						</iron-collapse>
 						<div
 								class="buttons">
@@ -969,6 +975,10 @@ class offerAdd extends PolymerElement {
 			priceKey: {
 				type: Number
 			},
+			priceSignificant: {
+				type: Boolean,
+				value: true
+			},
 			alterationName: {
 				type: String,
 				observer: 'updateAltsDialog'
@@ -1176,6 +1186,9 @@ class offerAdd extends PolymerElement {
 				this.priceTariff = this.prices[indexPrice].prefixTariff;
 				this.priceRoaming = this.prices[indexPrice].roamingTable;
 				this.priceKey = this.prices[indexPrice].chargingKey;
+				if(this.prices[indexPrice].significant == false) {;
+					this.priceSignificant = false;
+				}
 				var priceNameUp = document.body.querySelector('sig-app').shadowRoot.getElementById('addOffer').priceName;
 				function checkPr(pri) {
 					return pri.name == priceNameUp;
@@ -1664,6 +1677,20 @@ class offerAdd extends PolymerElement {
 				charValueUse.productSpecification = prodSpec;
 				prodSpecCharValueUse.push(charValueUse);
 			}
+			if (item.significant == false) {
+				var charValue = new Object();
+				var charValueUse = new Object();
+				charValueUse.name = "significant";
+				charValue.value = item.significant;
+				var charValues = new Array();
+				charValues.push(charValue);
+				charValueUse.productSpecCharacteristicValue = charValues;
+				var prodSpec = new Object();
+				prodSpec.id = "3";
+				prodSpec.href = "/catalogManagement/v2/productSpecification/3";
+				charValueUse.productSpecification = prodSpec;
+				prodSpecCharValueUse.push(charValueUse);
+			}
 			if (item.reserveTime) {
 				var charValue = new Object();
 				charValue.value = parseInt(item.reserveTime);
@@ -2108,8 +2135,11 @@ class offerAdd extends PolymerElement {
 			priceNew.fixedPriceBucket = true;
 		}
 		priceNew.prefixTariff = this.priceTariff;
-				  priceNew.roamingTable = this.priceRoaming;
+		priceNew.roamingTable = this.priceRoaming;
 		priceNew.chargingKey = this.priceKey;
+		if(this.priceSignificant == false) {
+			priceNew.significant = false;
+		}
 		if(priceNew.name
 					&& priceNew.type
 					&& priceNew.unit
@@ -2308,6 +2338,7 @@ class offerAdd extends PolymerElement {
 		this.$.addPriceTariff.selected = null;
 		this.priceRoaming = null;
 		this.priceKey = null;
+		this.priceSignificant = true;
 		this.fixedPriceBucket  = null;
 		this.$.addPriceChars.hide();
 		this.$.priceCharsSection.icon = "arrow-drop-down";

@@ -553,6 +553,12 @@ class offerUpdate extends PolymerElement {
 									Limit to a specific charging key (rating group)
 								</paper-tooltip>
 							</div>
+							<div>
+								<paper-checkbox
+										checked="{{priceUpdateSignificant}}">
+									Significant
+								</paper-checkbox>
+							</div>
 						</iron-collapse>
 						<div class="buttons">
 							<paper-button
@@ -919,6 +925,10 @@ class offerUpdate extends PolymerElement {
 			priceUpdateChargingKey: {
 				type: Number
 			},
+			priceUpdateSignificant: {
+				type: Boolean,
+				value: true
+			},
 			altUpdateDescription: {
 				type: String
 			},
@@ -1168,6 +1178,9 @@ class offerUpdate extends PolymerElement {
 						if(prodPrice.prodSpecCharValueUse[indexChar].name == "chargingKey") {
 							specChar[indexChar] = {name: "chargingKey", value: prodPrice.prodSpecCharValueUse[indexChar].productSpecCharacteristicValue[0].value};
 						}
+						if(prodPrice.prodSpecCharValueUse[indexChar].name == "significant") {
+							specChar[indexChar] = {name: "significant", value: prodPrice.prodSpecCharValueUse[indexChar].productSpecCharacteristicValue[0].value};
+						}
 					}
 				}
 				newPrice.prodSpecCharValueUse = specChar;
@@ -1395,6 +1408,7 @@ class offerUpdate extends PolymerElement {
 				this.fixedUpdatePriceBucket = null;
 				this.priceUpdateRoamingTable = null;
 				this.priceUpdateChargingKey = null;
+				this.priceUpdateSignificant = true;
 				this.priceUpdateTariff = null;
 				this.priceUpdatePolicy = null;
 				this.priceUpdateTODStart = null;
@@ -1504,6 +1518,9 @@ class offerUpdate extends PolymerElement {
 						}
 						if(prodPriceUpdate.prodSpecCharValueUse[indexCharVal].name == "chargingKey") {
 							this.priceUpdateChargingKey = prodPriceUpdate.prodSpecCharValueUse[indexCharVal].value;
+						}
+						if(prodPriceUpdate.prodSpecCharValueUse[indexCharVal].name == "significant") {
+							this.priceUpdateSignificant = prodPriceUpdate.prodSpecCharValueUse[indexCharVal].value;
 						}
 						if(prodPriceUpdate.prodSpecCharValueUse[indexCharVal].name == "timeOfDayRange") {
 							if(prodPriceUpdate.prodSpecCharValueUse[indexCharVal].value.lowerValue.units == "minutes") {
@@ -2454,6 +2471,41 @@ class offerUpdate extends PolymerElement {
 						+ ckeyIndex + "/productSpecCharacteristicValue/0/value";
 				chargingKey.value = this.priceUpdateChargingKey;
 				updatePriceNew.push(chargingKey);
+			}
+		}
+		if(this.prices[indexPrices].prodSpecCharValueUse) {
+			function checkSignificant(sig) {
+				return sig.name == "significant";
+			}
+			var sigIndex = this.prices[indexPrices].prodSpecCharValueUse.findIndex(checkSignificant);
+		} else {
+			var sigIndex = -1;
+		}
+		if(this.priceUpdateSignificant && (sigIndex != -1)) {
+			var significant = new Object();
+			significant.op = "remove";
+			significant.path = "/productOfferingPrice/" + indexPrices + "/prodSpecCharValueUse/" + sigIndex;
+			updatePriceNew.push(significant);
+		} else if(this.priceUpdateSignificant == false) {
+			if(sigIndex == -1) {
+				var significant = new Object();
+				significant.op = "add";
+				significant.path = "/productOfferingPrice/" + indexPrices + "/prodSpecCharValueUse/-";
+				var sigCharValueUse = new Object();
+				sigCharValueUse.name = "significant";
+				sigCharValueUse.minCardinality = 0;
+				sigCharValueUse.maxCardinality = 1;
+				var sigCharValueArray  = new Array();
+				var sigCharValue = new Object();
+				sigCharValue.value = this.priceUpdateSignificant;
+				sigCharValueArray.push(sigCharValue);
+				sigCharValueUse.productSpecCharacteristicValue = sigCharValueArray;
+				var sigProductSpec = new Object();
+				sigProductSpec.id = "3";
+				sigProductSpec.href = "/catalogManagement/v2/productSpecification/3";
+				sigCharValueUse.productSpecification = sigProductSpec;
+				significant.value = sigCharValueUse;
+				updatePriceNew.push(significant);
 			}
 		}
 		if(this.prices[indexPrices].prodSpecCharValueUse) {
@@ -3458,6 +3510,21 @@ class offerUpdate extends PolymerElement {
 				prodSpecCharValueUse.push(charValueUse);
 				addValue.prodSpecCharValueUse = prodSpecCharValueUse;
 			}
+			if (this.priceUpdateSignificant == false) {
+				var charValue = new Object();
+				var charValueUse = new Object();
+				charValueUse.name = "significant";
+				charValue.value = this.priceUpdateSignificant;
+				var charValues = new Array();
+				charValues.push(charValue);
+				charValueUse.productSpecCharacteristicValue = charValues;
+				var prodSpec = new Object();
+				prodSpec.id = "3";
+				prodSpec.href = "/catalogManagement/v2/productSpecification/3";
+				charValueUse.productSpecification = prodSpec;
+				prodSpecCharValueUse.push(charValueUse);
+				addValue.prodSpecCharValueUse = prodSpecCharValueUse;
+			}
 			if (this.priceUpdateReserveTime) {
 				var charValue = new Object();
 				charValue.unitOfMeasure = "seconds";
@@ -3742,6 +3809,7 @@ class offerUpdate extends PolymerElement {
 		this.priceUpdateTariff = null;
 		this.priceUpdateRoamingTable = null;
 		this.priceUpdateChargingKey = null;
+		this.priceUpdateSignificant = true;
 		this.updateRedirect = null;
 		this.priceUpdateTODStart = null;
 		this.fixedUpdatePriceBucket = null;

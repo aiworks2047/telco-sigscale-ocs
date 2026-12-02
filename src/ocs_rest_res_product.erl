@@ -1014,8 +1014,8 @@ spec_prod_rate_plan() ->
 	Href = {"href", ?productSpecPath "3"},
 	Name = {"name", "RatePlanProductSpec"},
 	Description = {"description", "Defines criteria to be used to gain special usage tariffs like the period (day, evening) or phone number."},
-	Version = {"version", "1.0"},
-	LastUpdate = {"lastUpdate", "2017-10-06T12:00:00Z"},
+	Version = {"version", "1.1"},
+	LastUpdate = {"lastUpdate", "2026-12-01T16:00:00Z"},
 	Status = {"lifecycleStatus", "Active"},
 	Chars = {"productSpecCharacteristic",
 			{array, characteristic_product_rate_plan()}},
@@ -1161,7 +1161,7 @@ spec_prod_prepaid_sms() ->
 	Id = {"id", "11"},
 	Href = {"href", ?productSpecPath "11"},
 	Name = {"name", "PrepaidSMSProductSpec"},
-	Description = {"description", "Defines characteristics specific to prepaid sms."},
+	Description = {"description", "Defines characteristics specific to prepaid SMS."},
 	Version = {"version", "1.0"},
 	LastUpdate = {"lastUpdate", "2018-03-19T12:00:00Z"},
 	Status = {"lifecycleStatus", "Active"},
@@ -1259,7 +1259,15 @@ characteristic_product_rate_plan() ->
 	Config2 = {"configurable", true},
 	ValueType2 = {"valueType", "Number"},
 	Char2 = {struct, [Name2, Description2, Config2, ValueType2]},
-	[Char1, Char2].
+	Name3 = {"name", "significant"},
+	Description3 = {"description", "Significant"},
+	Config3 = {"configurable", true},
+	ValueType3 = {"valueType", "Boolean"},
+	ValueType31 = {struct, [{"default", true}, {"value", true}]},
+	Value3 = {"productSpecCharacteristicValue",
+			{array, [ValueType31]}},
+	Char3 = {struct, [Name3, Description3, Config3, ValueType3, Value3]},
+	[Char1, Char2, Char3].
 
 %% @hidden
 characteristic_product_prepaid() ->

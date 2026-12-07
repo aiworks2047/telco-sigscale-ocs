@@ -90,7 +90,7 @@
 		Result :: {ok, ServiceRating}
 				| {ok, ServiceRating, Rated}
 				| {error, Reason}
-				| {error, Reason, SessionList},
+				| {error, Reason, SessionList}
 				| {error, Reason, SessionList, Rated},
 		ServiceRating :: [mscc_result()],
 		Rated :: [#rated{}],

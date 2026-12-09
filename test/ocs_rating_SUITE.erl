@@ -125,7 +125,7 @@ all() ->
 	scur_5g_data_initial,
 	rated_included_octets, rated_included_seconds, rated_included_messages,
 	rated_non_included_octets, rated_non_included_seconds, rated_non_included_messages,
-	rated_bundle_offer].
+	rated_bundle_offer, fixed_price_buckets].
 
 %%---------------------------------------------------------------------
 %%  Test cases
@@ -2827,7 +2827,7 @@ tariff_prices(_Config) ->
 			calendar:local_time(), UnTariffedDestination, undefined,
 			initial, [], [], SessionId1),
 	{_Cont, Items} = ocs_gtt:list(start, list_to_existing_atom(TariffTable3)),
-	#gtt{num = Destination, value = Value} = lists:last(Items), 
+	#gtt{num = Destination, value = Value} = lists:last(Items),
 	Rate = element(2, Value),
 	SessionId2 = session_id(Protocol),
 	{ok, _, {seconds, 300}} = ocs_rating:rate(Protocol,
@@ -3822,6 +3822,93 @@ rated_bundle_offer(_Config) ->
 			price_type = SMSPriceType, is_billed = true,
 			tax_excluded_amount = SMSAmount,
 			usage_rating_tag = non_included, _ = undefined} = SMSNonIncluded.
+
+fixed_price_buckets() ->
+   [{userdata, [{doc, "Multiple fixed price buckets pinned to same POP"}]}].
+
+fixed_price_buckets(_Config) ->
+	Units = octets,
+	{ok, MinReserve} = application:get_env(ocs, min_reserve_octets),
+	UnitSize = MinReserve + rand:uniform(MinReserve - 1),
+	Amount = rand:uniform(1000000),
+	CharValueUse = #char_value_use{name = "fixedPriceBucket",
+			values = [#char_value{value = true}]},
+	Price1 = #price{name = "Allowance", type = usage,
+			units = Units, size = UnitSize, amount = 999999999999,
+			char_value_use = [CharValueUse]},
+	Price2 = #price{name = "Overage", type = usage,
+			units = Units, size = UnitSize, amount = Amount},
+	OfferId = add_offer([Price1, Price2], 8),
+	ProdRef = add_product(OfferId),
+	ServiceId = add_service(ProdRef),
+	RemAmount1 = UnitSize + rand:uniform(UnitSize - 1),
+	RemAmount2 = UnitSize * 10,
+	RemAmount3 = rand:uniform(UnitSize - 1),
+	RemAmount4 = Amount * 10,
+	B1 = #bucket{units = Units, remain_amount = RemAmount1,
+			end_date = erlang:system_time(millisecond) + 3600,
+			attributes = #{bucket_type => normal},
+			price = "Allowance"},
+	B2 = #bucket{units = Units, remain_amount = RemAmount2,
+			attributes = #{bucket_type => normal},
+			price = "Other"},
+	B3 = #bucket{units = Units, remain_amount = RemAmount3,
+			end_date = erlang:system_time(millisecond) + 86400,
+			attributes = #{bucket_type => normal},
+			price = "Allowance"},
+	B4 = #bucket{units = cents, remain_amount = RemAmount4,
+			attributes = #{bucket_type => normal}},
+	Allowance = RemAmount1 + RemAmount3,
+	BId1 = add_bucket(ProdRef, B1),
+	BId2 = add_bucket(ProdRef, B2),
+	BId3 = add_bucket(ProdRef, B3),
+	BId4 = add_bucket(ProdRef, B4),
+	Protocol = protocol(),
+	ServiceType = service_type(Protocol, data),
+	Timestamp = calendar:local_time(),
+	TS = calendar:datetime_to_gregorian_seconds(Timestamp),
+	SessionId = session_id(Protocol),
+	{ok, _, _} = ocs_rating:rate(Protocol, ServiceType,
+			undefined, undefined, undefined, [ServiceId],
+			calendar:gregorian_seconds_to_datetime(TS),
+			undefined, undefined, initial, [], [], SessionId),
+	UsedUnits1 = UnitSize + rand:uniform(UnitSize),
+	{ok, _, _} = ocs_rating:rate(Protocol, ServiceType,
+			undefined, undefined, undefined, [ServiceId],
+			calendar:gregorian_seconds_to_datetime(TS + 120),
+			undefined, undefined, interim, [{Units, UsedUnits1}],
+			[], SessionId),
+	UsedUnits2 = UnitSize + rand:uniform(UnitSize),
+	{ok, _, _} = ocs_rating:rate(Protocol, ServiceType,
+			undefined, undefined, undefined, [ServiceId],
+			calendar:gregorian_seconds_to_datetime(TS + 180),
+			undefined, undefined, interim, [{Units, UsedUnits2}],
+			[], SessionId),
+	UsedUnits3 = UnitSize + rand:uniform(UnitSize),
+	{ok, _, _} = ocs_rating:rate(Protocol, ServiceType,
+			undefined, undefined, undefined, [ServiceId],
+			calendar:gregorian_seconds_to_datetime(TS + 240),
+			undefined, undefined, interim, [{Units, UsedUnits3}],
+			[], SessionId),
+	UsedUnits4 = rand:uniform(UnitSize),
+	{ok, _, _} = ocs_rating:rate(Protocol, ServiceType,
+			undefined, undefined, undefined, [ServiceId],
+			calendar:gregorian_seconds_to_datetime(TS + 300),
+			undefined, undefined, final,
+			[{Units, UsedUnits4}], undefined, SessionId),
+	UsedUnits = (UsedUnits1 + UsedUnits2 + UsedUnits3 + UsedUnits4),
+	Overage = UsedUnits - Allowance,
+	Charge = case Overage rem UnitSize of
+		0 ->
+			(Overage div UnitSize) * Amount;
+		_ ->
+			((Overage div UnitSize) + 1) * Amount
+	end,
+	{error, not_found} = ocs:find_bucket(BId1),
+	{ok, #bucket{remain_amount = RemAmount2}} = ocs:find_bucket(BId2),
+	{error, not_found} = ocs:find_bucket(BId3),
+	{ok, #bucket{remain_amount = RA}} = ocs:find_bucket(BId4),
+	RA = RemAmount4 - Charge.
 
 %%---------------------------------------------------------------------
 %%  Internal functions

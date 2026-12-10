@@ -445,6 +445,9 @@ class offerUpdate extends PolymerElement {
 										checked="{{fixedUpdatePriceBucket}}">
 									Fixed Price Bucket
 								</paper-checkbox>
+								<paper-tooltip>
+									Indicates if this Product Offering Price is only available for Balance Buckets created by it's Alteration
+								</paper-tooltip>
 							</div>
 							<div>
 								<span>Time of Day Range</span>

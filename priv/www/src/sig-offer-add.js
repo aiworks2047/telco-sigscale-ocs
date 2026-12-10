@@ -486,6 +486,9 @@ class offerAdd extends PolymerElement {
 										checked="{{fixedPriceBucket}}">
 									Fixed Price Bucket
 								</paper-checkbox>
+								<paper-tooltip>
+									Indicates if this Product Offering Price is only available for Balance Buckets created by it's Alteration.
+								</paper-tooltip>
 							</div>
 							<div>
 								<span>Time of Day Range</span>
@@ -546,7 +549,6 @@ class offerAdd extends PolymerElement {
 								</paper-input>
 								<paper-tooltip>
 									Amount of time to reserve on RADIUS Accounting-Start and add to reported duration on Accounting-Interim.
-									Character reserve time of price
 								</paper-tooltip>
 							</div>
 							<div>

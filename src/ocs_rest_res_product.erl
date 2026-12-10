@@ -1071,7 +1071,7 @@ spec_prod_prepaid() ->
 	Name = {"name", "PrepaidProductSpec"},
 	Description = {"description", "Defines characteristics specific to prepaid charging."},
 	Version = {"version", "1.0"},
-	LastUpdate = {"lastUpdate", "2017-12-21T12:00:00Z"},
+	LastUpdate = {"lastUpdate", "2026-12-10T02:28:00Z"},
 	Status = {"lifecycleStatus", "Active"},
 	Chars = {"productSpecCharacteristic",
 			{array, characteristic_product_prepaid()}},
@@ -1284,8 +1284,8 @@ characteristic_product_prepaid() ->
 			{array, [Type11, Type12, Type13, Type14, Type15]}},
 	Char1 = {struct, [Name1, Description1, Config1, Type1, Value1]},
 	Name2 = {"name", "fixedPriceBucket"},
-	Description2 = {"description", "Bucket created by alteration is only"
-			"applicable for use with this Product Offering Price (POP)"},
+	Description2 = {"description", "Indicates if this Product Offering Price"
+			" is only available for Balance Buckets created by it's Alteration"},
 	Config2 = {"configurable", true},
 	Type2 = {"valueType", "Boolean"},
 	Char2 = {struct, [Name2, Description2, Config2, Type2]},

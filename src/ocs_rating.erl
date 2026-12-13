@@ -1461,425 +1461,286 @@ charge3(_Protocol, _Flag, _Enabled, _ServiceId, _Product,
 		[] = _PriceBuckets, _OtherBuckets, _Acc) ->
 	mnesia:abort(table_lookup_failed);
 charge3(Protocol, Flag, Enabled, ServiceId, Product, Prices,
-		DebitAmounts, ReserveAmounts,
-		{Units1, DA1} = DebitedAmount, {Units1, RA1} = ReservedAmount,
+		DebitAmounts, ReserveAmounts, DebitedAmount, ReservedAmount,
 		SessionId, ChargingKey, Address, ServiceNetwork, Rated,
-		[#bucket{price = PriceName} | _] = PriceBuckets1,
-		OtherBuckets, Acc)
-		when Flag == initial; Flag == interim ->
+		[_ | _] = PriceBuckets, OtherBuckets, Acc) ->
+	charge_fixed1(Protocol, Flag, Enabled, ServiceId, Product, Prices,
+			DebitAmounts, ReserveAmounts, DebitedAmount, ReservedAmount,
+			SessionId, ChargingKey, Address, ServiceNetwork, Rated,
+			PriceBuckets, OtherBuckets, Acc).
+
+%% @hidden
+charge_fixed1(Protocol, Flag, Enabled, ServiceId, Product, Prices,
+		DebitAmounts, ReserveAmounts,
+		{Units1, _} = DebitedAmount, {Units1, _} = ReservedAmount,
+		SessionId, ChargingKey, Address, ServiceNetwork, Rated,
+		[#bucket{price = PriceName} | _] = PriceBuckets,
+		OtherBuckets, Acc) ->
 	F = fun(#bucket{price = Pname}) when Pname == PriceName ->
 				true;
 		(_) ->
 				false
 	end,
-	{Buckets, PriceBuckets2} = lists:partition(F, PriceBuckets1),
-	case lists:keyfind(PriceName, #price.name, Prices) of
-		#price{type = usage, units = Units2, size = UnitSize} = Price
-				when Units1 == undefined; Units1 == Units2 ->
-			DebitAmount = case lists:keyfind(Units2, 1, DebitAmounts) of
-				Da when is_tuple(Da) ->
-					Da;
-				false ->
-					{Units2, 0}
-			end,
-			DA2 = case DebitAmount of
-				{_, Du} when Du > DA1 ->
-					Du - DA1;
-				_ ->
-					0
-			end,
-			ReserveAmount = {Units2, reserve_amount(Units2,
-					UnitSize, ReserveAmounts)},
-			RA2 = case ReserveAmount of
-				{_, Ru} when Ru > RA1 ->
-					Ru - RA1;
-				_ ->
-					0
-			end,
-			case charge4(Flag, Enabled, ServiceId, Product,
-					Buckets, Price, {Units2, DA2}, {Units2, RA2},
-					SessionId, ChargingKey, false) of
-				{{Units2, DA3}, {Units2, RA3}, NewBuckets1, undefined}
-						when DA3 >= DA2, RA3 >= RA2 ->
-					NewBuckets2 = lists:flatten([PriceBuckets2,
-							Acc, NewBuckets1, OtherBuckets]),
+	{PriceBuckets1, PriceBuckets2} = lists:partition(F, PriceBuckets),
+	try
+		case lists:keyfind(PriceName, #price.name, Prices) of
+			#price{type = usage, units = Units2} = Price
+					when Units1 == undefined; Units1 == Units2 ->
+				Price;
+			#price{type = tariff, units = Units2, size = UnitSize} = Price
+					when Units1 == undefined; Units1 == Units2 ->
+				case tariff_rate(Address, ServiceNetwork, Price) of
+					{_Description, InitialUnitSize, InitialUnitPrice, _, _}
+							when (Flag == initial) andalso
+							((UnitSize == undefined) orelse
+							(UnitSize == InitialUnitSize)) ->
+						Price#price{size = InitialUnitSize,
+								amount = InitialUnitPrice};
+					{_Description, _, _, AdditionalUnitSize, AdditionalUnitPrice}
+							when (Flag == interim) andalso
+							((UnitSize == undefined) orelse
+							(UnitSize == AdditionalUnitSize)) ->
+						Price#price{size = AdditionalUnitSize,
+								amount = AdditionalUnitPrice};
+					_ ->
+						throw(no_tariff)
+				end;
+			false ->
+				throw(no_price)
+		end
+	of
+		Price1 ->
+			charge_fixed2(Protocol, Flag, Enabled,
+					ServiceId, Product, Prices,
+					DebitAmounts, ReserveAmounts,
+					DebitedAmount, ReservedAmount,
+					SessionId, ChargingKey, Address,
+					ServiceNetwork, Rated,
+					PriceBuckets1, PriceBuckets2,
+					OtherBuckets, Acc, Price1)
+	catch
+		throw:_Reason when PriceBuckets2 /= [] ->
+			NewAcc = lists:flatten([PriceBuckets1, Acc]),
+			charge_fixed1(Protocol, Flag, Enabled,
+					ServiceId, Product, Prices,
+					DebitAmounts, ReserveAmounts,
+					DebitedAmount, ReservedAmount,
+					SessionId, ChargingKey, Address,
+					ServiceNetwork, Rated,
+					PriceBuckets2, OtherBuckets, NewAcc);
+		throw:Reason when PriceBuckets2 == [] ->
+			case drop_fixed(Prices) of
+				[] ->
+					mnesia:abort(Reason);
+				NewPrices ->
+					NewAcc = lists:flatten([PriceBuckets1, Acc]),
+					charge3(Protocol, Flag, Enabled,
+							ServiceId, Product, NewPrices,
+							DebitAmounts, ReserveAmounts,
+							DebitedAmount, ReservedAmount,
+							SessionId, ChargingKey, Address, ServiceNetwork,
+							Rated, PriceBuckets2, OtherBuckets, NewAcc)
+			end
+	end.
+
+%% @hidden
+charge_fixed2(Protocol, Flag, Enabled, ServiceId, Product, Prices,
+		DebitAmounts, ReserveAmounts,
+		{undefined, 0} = _DebitedAmount, {undefined, 0} = _ReservedAmount,
+		SessionId, ChargingKey, Address, ServiceNetwork, Rated,
+		PriceBuckets1, PriceBuckets2, OtherBuckets, Acc,
+		#price{units = Units} = Price) ->
+	charge_fixed2(Protocol, Flag, Enabled, ServiceId, Product, Prices,
+			DebitAmounts, ReserveAmounts, {Units, 0}, {Units, 0},
+			SessionId, ChargingKey, Address, ServiceNetwork, Rated,
+			PriceBuckets1, PriceBuckets2, OtherBuckets, Acc, Price);
+charge_fixed2(Protocol, Flag, Enabled, ServiceId, Product, Prices,
+		DebitAmounts, ReserveAmounts,
+		{Units, DA1} = _DebitedAmount, {Units, RA1} = _ReservedAmount,
+		SessionId, ChargingKey, Address, ServiceNetwork, Rated,
+		PriceBuckets1, PriceBuckets2, OtherBuckets, Acc,
+		#price{units = Units, size = UnitSize} = Price)
+		when Flag == initial; Flag == interim ->
+	DebitAmount = case lists:keyfind(Units, 1, DebitAmounts) of
+		Da when is_tuple(Da) ->
+			Da;
+		false ->
+			{Units, 0}
+	end,
+	DA2 = case DebitAmount of
+		{_, Du} when Du > DA1 ->
+			Du - DA1;
+		_ ->
+			0
+	end,
+	ReserveAmount = {Units, reserve_amount(Units, UnitSize, ReserveAmounts)},
+	RA2 = case ReserveAmount of
+		{_, Ru} when Ru > RA1 ->
+			Ru - RA1;
+		_ ->
+			0
+	end,
+	case charge4(Flag, Enabled, ServiceId, Product,
+			PriceBuckets1, Price, {Units, DA2}, {Units, RA2},
+			SessionId, ChargingKey, false) of
+		{{Units, DA3}, {Units, RA3}, NewBuckets1, undefined}
+				when DA3 >= DA2, RA3 >= RA2 ->
+			NewBuckets2 = lists:flatten([PriceBuckets2,
+					Acc, NewBuckets1, OtherBuckets]),
+			charge5(Flag, Enabled, ServiceId, NewBuckets2,
+					DebitAmount, {Units, DA1 + DA3},
+					ReserveAmount, {Units, RA1 + RA3},
+					SessionId, Rated, ChargingKey);
+		{{Units, DA3}, {Units, RA3}, NewBuckets1, undefined}
+				when PriceBuckets2 /= [] ->
+			NewAcc = lists:flatten([NewBuckets1, Acc]),
+			charge_fixed1(Protocol, Flag, Enabled,
+					ServiceId, Product, Prices,
+					[DebitAmount], [ReserveAmount],
+					{Units, DA1 + DA3}, {Units, RA1 + RA3},
+					SessionId, ChargingKey, Address, ServiceNetwork,
+					Rated, PriceBuckets2, OtherBuckets, NewAcc);
+		{{Units, DA3}, {Units, RA3}, NewBuckets1, undefined}
+				when PriceBuckets2 == [] ->
+			case drop_fixed(Prices) of
+				[] ->
+					NewBuckets2 = lists:flatten([Acc,
+							NewBuckets1, OtherBuckets]),
 					charge5(Flag, Enabled, ServiceId, NewBuckets2,
-							DebitAmount, {Units2, DA1 + DA3},
-							ReserveAmount, {Units2, RA1 + RA3},
+							DebitAmount, {Units, DA1 + DA3},
+							ReserveAmount, {Units, RA1 + RA3},
 							SessionId, Rated, ChargingKey);
-				{{Units2, DA3}, {Units2, RA3}, NewBuckets1, undefined} ->
+				NewPrices ->
 					NewAcc = lists:flatten([NewBuckets1, Acc]),
-					NewPrices = case PriceBuckets2 of
-						[] ->
-							drop_fixed(Prices);
-						_ ->
-							Prices
-					end,
 					charge3(Protocol, Flag, Enabled,
 							ServiceId, Product, NewPrices,
 							[DebitAmount], [ReserveAmount],
-							{Units2, DA1 + DA3}, {Units2, RA1 + RA3},
-							SessionId, ChargingKey, Address,
-							ServiceNetwork, Rated, PriceBuckets2,
-							OtherBuckets, NewAcc)
-			end;
-		#price{type = tariff, units = Units2, size = UnitSize} = Price1
-				when Units1 == undefined; Units1 == Units2 ->
-			DebitAmount = case lists:keyfind(Units2, 1, DebitAmounts) of
-				Da when is_tuple(Da) ->
-					Da;
-				false ->
-					{Units2, 0}
-			end,
-			DA2 = case DebitAmount of
-				{_, Du} when Du > DA1 ->
-					Du - DA1;
-				_ ->
-					0
-			end,
-			case tariff_rate(Address, ServiceNetwork, Price1) of
-				{_Description, InitialUnitSize, InitialUnitPrice, _, _}
-						when UnitSize == undefined;
-						UnitSize == InitialUnitSize ->
-					ReserveAmount = {Units2, reserve_amount(Units2,
-							InitialUnitSize, ReserveAmounts)},
-					RA2 = case ReserveAmount of
-						{_, Ru} when Ru > RA1 ->
-							Ru - RA1;
-						_ ->
-							0
-					end,
-					Price2 = Price1#price{size = InitialUnitSize,
-							amount = InitialUnitPrice},
-					case charge4(Flag, Enabled, ServiceId, Product,
-							Buckets, Price2, {Units2, DA2}, {Units2, RA2},
-							SessionId, ChargingKey, false) of
-						{{Units2, DA3}, {Units2, RA3}, NewBuckets1, undefined}
-								when DA3 >= DA2, RA3 >= RA2 ->
-							NewBuckets2 = lists:flatten([PriceBuckets2,
-									Acc, NewBuckets1, OtherBuckets]),
-							charge5(Flag, Enabled, ServiceId, NewBuckets2,
-									DebitAmount, {Units2, DA1 + DA3},
-									ReserveAmount, {Units2, RA1 + RA3},
-									SessionId, Rated, ChargingKey);
-						{{Units2, DA3}, {Units2, RA3},
-								NewBuckets1, undefined} ->
-							NewAcc = lists:flatten([NewBuckets1, Acc]),
-							NewPrices = case PriceBuckets2 of
-								[] ->
-									drop_fixed(Prices);
-								_ ->
-									Prices
-							end,
-							charge3(Protocol, Flag, Enabled,
-									ServiceId, Product, NewPrices,
-									[DebitAmount], [ReserveAmount],
-									{Units2, DA1 + DA3}, {Units2, RA1 + RA3},
-									SessionId, ChargingKey, Address,
-									ServiceNetwork, Rated, PriceBuckets2,
-									OtherBuckets, NewAcc)
-					end;
-				undefined ->
-					NewAcc = lists:flatten([Buckets, Acc]),
-					NewPrices = case PriceBuckets2 of
-						[] ->
-							drop_fixed(Prices);
-						_ ->
-							Prices
-					end,
-					charge3(Protocol, Flag, Enabled,
-							ServiceId, Product, NewPrices,
-							DebitAmounts, ReserveAmounts,
-							DebitedAmount, ReservedAmount,
-							SessionId, ChargingKey, Address,
-							ServiceNetwork, Rated, PriceBuckets2,
-							OtherBuckets, NewAcc)
-			end;
-		false ->
-			NewAcc = lists:flatten([Buckets, Acc]),
-			NewPrices = case PriceBuckets2 of
-				[] ->
-					drop_fixed(Prices);
-				_ ->
-					Prices
-			end,
-			charge3(Protocol, Flag, Enabled,
-					ServiceId, Product, NewPrices,
-					DebitAmounts, ReserveAmounts,
-					DebitedAmount, ReservedAmount,
-					SessionId, ChargingKey, Address,
-					ServiceNetwork, Rated, PriceBuckets2,
-					OtherBuckets, NewAcc)
+							{Units, DA1 + DA3}, {Units, RA1 + RA3},
+							SessionId, ChargingKey, Address, ServiceNetwork,
+							Rated, PriceBuckets2, OtherBuckets, NewAcc)
+			end
 	end;
-charge3(Protocol, final = Flag, Enabled, ServiceId, Product, Prices,
+charge_fixed2(Protocol, final = Flag,
+		Enabled, ServiceId, Product, Prices,
 		DebitAmounts, ReserveAmounts,
-		{Units1, DA1} = DebitedAmount, {_, 0} = ReservedAmount,
+		{Units, DA1} = _DebitedAmount, {_, 0} = _ReservedAmount,
 		SessionId, ChargingKey, Address, ServiceNetwork, Rated1,
-		[#bucket{price = PriceName} | _] = PriceBuckets1,
-		OtherBuckets, Acc)
+		PriceBuckets1, PriceBuckets2, OtherBuckets, Acc,
+		#price{units = Units} = Price)
 		when ReserveAmounts == undefined; ReserveAmounts == [] ->
-	F = fun(#bucket{price = Pname}) when Pname == PriceName ->
-				true;
-		(_) ->
-				false
+	DebitAmount = case lists:keyfind(Units, 1, DebitAmounts) of
+		Da when is_tuple(Da) ->
+			Da;
+		false ->
+			{Units, 0}
 	end,
-	{Buckets, PriceBuckets2} = lists:partition(F, PriceBuckets1),
-	case lists:keyfind(PriceName, #price.name, Prices) of
-		#price{type = usage, units = Units2} = Price
-				when Units1 == undefined; Units1 == Units2 ->
-			DebitAmount = case lists:keyfind(Units2, 1, DebitAmounts) of
-				Da when is_tuple(Da) ->
-					Da;
-				false ->
-					{Units2, 0}
-			end,
-			DA2 = case DebitAmount of
-				{_, Du} when Du > DA1 ->
-					Du - DA1;
-				_ ->
-					0
-			end,
-			case charge4(Flag, Enabled, ServiceId,
-					Product, Buckets, Price,
-					{Units2, DA2}, {Units2, 0},
-					SessionId, ChargingKey, false) of
-				{{Units2, DA3}, {Units2, 0}, NewBuckets1, Rated2}
-								when DA3 >= DA2 ->
-					Rated3 = collect_rated([Rated1, Rated2]),
-					NewBuckets2 = lists:flatten([NewBuckets1,
-							PriceBuckets2, Acc, OtherBuckets]),
+	DA2 = case DebitAmount of
+		{_, Du} when Du > DA1 ->
+			Du - DA1;
+		_ ->
+			0
+	end,
+	case charge4(Flag, Enabled, ServiceId, Product,
+			PriceBuckets1, Price, {Units, DA2}, {Units, 0},
+			SessionId, ChargingKey, false) of
+		{{Units, DA3}, {Units, 0}, NewBuckets1, Rated2}
+				when DA3 >= DA2 ->
+			Rated3 = collect_rated([Rated1, Rated2]),
+			NewBuckets2 = lists:flatten([NewBuckets1,
+					PriceBuckets2, Acc, OtherBuckets]),
+			charge5(Flag, Enabled, ServiceId, NewBuckets2,
+					DebitAmount, {Units, DA1 + DA3},
+					{Units, 0}, {Units, 0}, SessionId, Rated3,
+					ChargingKey);
+		{{Units, DA3}, {Units, 0}, NewBuckets1, Rated2}
+				when PriceBuckets2 /= [] ->
+			Rated3 = collect_rated([Rated1, Rated2]),
+			NewAcc = lists:flatten([NewBuckets1, Acc]),
+			charge_fixed1(Protocol, Flag, Enabled,
+					ServiceId, Product, Prices,
+					[DebitAmount], ReserveAmounts,
+					{Units, DA1 + DA3}, {Units, 0},
+					SessionId, ChargingKey, Address, ServiceNetwork,
+					Rated3, PriceBuckets2, OtherBuckets, NewAcc);
+		{{Units, DA3}, {Units, 0}, NewBuckets1, Rated2}
+				when PriceBuckets2 == [] ->
+			Rated3 = collect_rated([Rated1, Rated2]),
+			case drop_fixed(Prices) of
+				[] ->
+					NewBuckets2 = lists:flatten([Acc,
+							NewBuckets1, OtherBuckets]),
 					charge5(Flag, Enabled, ServiceId, NewBuckets2,
-							DebitAmount, {Units2, DA1 + DA3},
-							{Units2, 0}, {Units2, 0}, SessionId, Rated3,
-							ChargingKey);
-				{{Units2, DA3}, {Units2, 0}, NewBuckets1, Rated2}
-						when DA3 < DA2 ->
-					Rated3 = collect_rated([Rated1, Rated2]),
+							DebitAmount, {Units, DA1 + DA3},
+							{Units, 0}, {Units, 0},
+							SessionId, Rated3, ChargingKey);
+				NewPrices ->
 					NewAcc = lists:flatten([NewBuckets1, Acc]),
-					NewPrices = case PriceBuckets2 of
-						[] ->
-							drop_fixed(Prices);
-						_ ->
-							Prices
-					end,
 					charge3(Protocol, Flag, Enabled,
 							ServiceId, Product, NewPrices,
 							[DebitAmount], ReserveAmounts,
-							{Units2, DA1 + DA3}, {Units2, 0},
-							SessionId, ChargingKey, Address,
-							ServiceNetwork, Rated3, PriceBuckets2,
-							OtherBuckets, NewAcc)
-			end;
-		#price{type = tariff, units = Units2, size = UnitSize} = Price1
-				when Units1 == undefined; Units1 == Units2 ->
-			DebitAmount = case lists:keyfind(Units2, 1, DebitAmounts) of
-				Da when is_tuple(Da) ->
-					Da;
-				false ->
-					{Units2, 0}
-			end,
-			DA2 = case DebitAmount of
-				{_, Du} when Du > DA1 ->
-					Du - DA1;
-				_ ->
-					0
-			end,
-			case tariff_rate(Address, ServiceNetwork, Price1) of
-				{_Description, InitialUnitSize, InitialUnitPrice, _, _}
-						when UnitSize == undefined;
-						UnitSize == InitialUnitSize ->
-					Price2 = Price1#price{size = InitialUnitSize,
-							amount = InitialUnitPrice},
-					case charge4(Flag, Enabled, ServiceId, Product, Buckets,
-							Price2, {Units2, DA2}, {Units2, 0},
-							SessionId, ChargingKey, false) of
-						{{Units2, DA3}, {Units2, 0}, NewBuckets1, Rated2}
-								when DA3 >= DA2 ->
-							Rated3 = collect_rated([Rated1, Rated2]),
-							NewBuckets2 = lists:flatten([NewBuckets1,
-									PriceBuckets2, Acc, OtherBuckets]),
-							charge5(Flag, Enabled, ServiceId, NewBuckets2,
-									DebitAmount, {Units2, DA1 + DA3},
-									{Units2, 0}, {Units2, 0}, SessionId, Rated3,
-									ChargingKey);
-						{{Units2, DA3}, {Units2, 0}, NewBuckets1, Rated2}
-								when DA3 < DA2 ->
-							Rated3 = collect_rated([Rated1, Rated2]),
-							NewAcc = lists:flatten([NewBuckets1, Acc]),
-							NewPrices = case PriceBuckets2 of
-								[] ->
-									drop_fixed(Prices);
-								_ ->
-									Prices
-							end,
-							charge3(Protocol, Flag, Enabled,
-									ServiceId, Product, NewPrices,
-									[DebitAmount], ReserveAmounts,
-									{Units2, DA1 + DA3}, ReservedAmount,
-									SessionId, ChargingKey, Address,
-									ServiceNetwork, Rated3, PriceBuckets2,
-									OtherBuckets, NewAcc)
-					end;
-				undefined ->
-					NewAcc = lists:flatten([Buckets, Acc]),
-					NewPrices = case PriceBuckets2 of
-						[] ->
-							drop_fixed(Prices);
-						_ ->
-							Prices
-					end,
+							{Units, DA1 + DA3}, {Units, 0},
+							SessionId, ChargingKey, Address, ServiceNetwork,
+							Rated3, PriceBuckets2, OtherBuckets, NewAcc)
+			end
+	end;
+charge_fixed2(Protocol, event = Flag,
+		Enabled, ServiceId, Product, Prices,
+		DebitAmounts, ReserveAmounts,
+		{Units, DA1} = _DebitedAmount, {Units, 0} = _ReservedAmount,
+		SessionId, ChargingKey, Address, ServiceNetwork, Rated1,
+		PriceBuckets1, PriceBuckets2, OtherBuckets, Acc,
+		#price{units = Units, size = UnitSize} = Price)
+		when length(DebitAmounts) == 0;
+		element(2, hd(DebitAmounts)) == 0 ->
+	DA2 = reserve_amount(Units, UnitSize, ReserveAmounts),
+	DebitAmount = case DA2 - DA1 of
+		NewDA2 when NewDA2 > 0 ->
+			{Units, NewDA2};
+		_NewDA2 ->
+			{Units, 0}
+	end,
+	case charge4(Flag, Enabled, ServiceId, Product, PriceBuckets1,
+			Price, {Units, DA2}, {Units, 0},
+			SessionId, ChargingKey, false) of
+		{{Units, DA3}, {Units, 0}, NewBuckets1, Rated2}
+				when DA3 >= DA2 ->
+			Rated3 = collect_rated([Rated1, Rated2]),
+			NewBuckets2 = lists:flatten([NewBuckets1,
+					PriceBuckets2, Acc, OtherBuckets]),
+			charge5(Flag, Enabled, ServiceId, NewBuckets2,
+					DebitAmount, {Units, DA1 + DA3},
+					{Units, 0}, {Units, 0},
+					SessionId, Rated3, ChargingKey);
+		{{Units, DA3}, {Units, 0}, NewBuckets1, Rated2}
+				when PriceBuckets2 /= [] ->
+			Rated3 = collect_rated([Rated1, Rated2]),
+			NewAcc = lists:flatten([NewBuckets1, Acc]),
+			charge_fixed1(Protocol, Flag, Enabled,
+					ServiceId, Product, Prices,
+					DebitAmounts, ReserveAmounts,
+					{Units, DA1 + DA3}, {Units, 0},
+					SessionId, ChargingKey, Address, ServiceNetwork,
+					Rated3, PriceBuckets2, OtherBuckets, NewAcc);
+		{{Units, DA3}, {Units, 0}, NewBuckets1, Rated2}
+				when PriceBuckets2 == [] ->
+			Rated3 = collect_rated([Rated1, Rated2]),
+			case drop_fixed(Prices) of
+				[] ->
+					NewBuckets2 = lists:flatten([Acc,
+							NewBuckets1, OtherBuckets]),
+					charge5(Flag, Enabled, ServiceId, NewBuckets2,
+							DebitAmount, {Units, DA1 + DA3},
+							{Units, 0}, {Units, 0},
+							SessionId, Rated3, ChargingKey);
+				NewPrices ->
+					NewAcc = lists:flatten([NewBuckets1, Acc]),
 					charge3(Protocol, Flag, Enabled,
 							ServiceId, Product, NewPrices,
 							DebitAmounts, ReserveAmounts,
-							DebitedAmount, ReservedAmount,
-							SessionId, ChargingKey, Address,
-							ServiceNetwork, Rated1, PriceBuckets2,
-							OtherBuckets, NewAcc)
-			end;
-		false ->
-			NewAcc = lists:flatten([Buckets, Acc]),
-			NewPrices = case PriceBuckets2 of
-				[] ->
-					drop_fixed(Prices);
-				_ ->
-					Prices
-			end,
-			charge3(Protocol, Flag, Enabled,
-					ServiceId, Product, NewPrices,
-					DebitAmounts, ReserveAmounts,
-					DebitedAmount, ReservedAmount,
-					SessionId, ChargingKey, Address,
-					ServiceNetwork, Rated1, PriceBuckets2,
-					OtherBuckets, NewAcc)
-	end;
-charge3(Protocol, event = Flag,
-		Enabled, ServiceId, Product, Prices,
-		DebitAmounts, ReserveAmounts,
-		{Units1, DA1} = DebitedAmount, {Units1, 0} = ReservedAmount,
-		SessionId, ChargingKey, Address, ServiceNetwork, Rated1,
-		[#bucket{price = PriceName} | _] = PriceBuckets1,
-		OtherBuckets, Acc)
-		when length(DebitAmounts) == 0;
-		element(2, hd(DebitAmounts)) == 0 ->
-	F = fun(#bucket{price = Pname}) when Pname == PriceName ->
-				true;
-		(_) ->
-				false
-	end,
-	{Buckets, PriceBuckets2} = lists:partition(F, PriceBuckets1),
-	case lists:keyfind(PriceName, #price.name, Prices) of
-		#price{type = usage, units = Units2, size = UnitSize} = Price
-				when Units1 == undefined; Units1 == Units2 ->
-			DA2 = reserve_amount(Units2, UnitSize, ReserveAmounts),
-			DebitAmount = case DA2 - DA1 of
-				NewDA2 when NewDA2 > 0 ->
-					{Units2, NewDA2};
-				_NewDA2 ->
-					{Units2, 0}
-			end,
-			case charge4(Flag, Enabled, ServiceId, Product, Buckets,
-					Price, {Units2, DA2}, {Units2, 0},
-					SessionId, ChargingKey, false) of
-				{{Units2, DA3}, {Units2, 0}, NewBuckets1, Rated2}
-						when DA3 >= DA2 ->
-					Rated3 = collect_rated([Rated1, Rated2]),
-					NewBuckets2 = lists:flatten([NewBuckets1,
-							PriceBuckets2, Acc, OtherBuckets]),
-					charge5(Flag, Enabled, ServiceId, NewBuckets2,
-							DebitAmount, {Units2, DA1 + DA3},
-							{Units2, 0}, {Units2, 0},
-							SessionId, Rated3,
-							ChargingKey);
-				{{Units2, DA3}, {Units2, 0}, _NewBuckets1, _Rated2}
-						when DA3 < DA2 ->
-					NewAcc = lists:flatten([Buckets, Acc]),
-					NewPrices = case PriceBuckets2 of
-						[] ->
-							drop_fixed(Prices);
-						_ ->
-							Prices
-					end,
-					charge3(Protocol, Flag, Enabled, ServiceId,
-							Product, NewPrices, DebitAmounts,
-							ReserveAmounts, DebitedAmount,
-							ReservedAmount, SessionId, ChargingKey,
-							Address, ServiceNetwork, Rated1,
-							PriceBuckets2, OtherBuckets, NewAcc)
-			end;
-		#price{type = tariff, units = Units2, size = UnitSize} = Price1
-				when Units1 == undefined; Units1 == Units2 ->
-			case tariff_rate(Address, ServiceNetwork, Price1) of
-				{_Description, InitialUnitSize, InitialUnitPrice, _, _}
-						when UnitSize == undefined;
-						UnitSize == InitialUnitSize ->
-					Price2 = Price1#price{size = InitialUnitSize,
-							amount = InitialUnitPrice},
-					DA2 = reserve_amount(Units2,
-							InitialUnitSize, ReserveAmounts),
-					DebitAmount = case DA2 - DA1 of
-						NewDA2 when NewDA2 > 0 ->
-							{Units2, NewDA2};
-						_NewDA2 ->
-							{Units2, 0}
-					end,
-					case charge4(Flag, Enabled, ServiceId, Product, Buckets,
-							Price2, {Units2, DA2}, {Units2, 0},
-							SessionId, ChargingKey, false) of
-						{{Units2, DA3}, {Units2, 0}, NewBuckets1, Rated2}
-								when DA3 >= DA2 ->
-							Rated3 = collect_rated([Rated1, Rated2]),
-							NewBuckets2 = lists:flatten([NewBuckets1,
-									PriceBuckets2, Acc, OtherBuckets]),
-							charge5(Flag, Enabled, ServiceId, NewBuckets2,
-									DebitAmount, {Units2, DA1 + DA3},
-									{Units2, 0}, {Units2, 0},
-									SessionId, Rated3,
-									ChargingKey);
-						{{Units2, DA3}, {Units2, 0}, _NewBuckets1, _Rated2}
-								when DA3 < DA2 ->
-							NewAcc = lists:flatten([Buckets, Acc]),
-							NewPrices = case PriceBuckets2 of
-								[] ->
-									drop_fixed(Prices);
-								_ ->
-									Prices
-							end,
-							charge3(Protocol, Flag, Enabled, ServiceId,
-									Product, NewPrices, DebitAmounts,
-									ReserveAmounts, DebitedAmount,
-									ReservedAmount, SessionId, ChargingKey,
-									Address, ServiceNetwork, Rated1,
-									PriceBuckets2, OtherBuckets, NewAcc)
-					end;
-				undefined ->
-					NewAcc = lists:flatten([Buckets, Acc]),
-					NewPrices = case PriceBuckets2 of
-						[] ->
-							drop_fixed(Prices);
-						_ ->
-							Prices
-					end,
-					charge3(Protocol, Flag, Enabled, ServiceId,
-							Product, NewPrices, DebitAmounts,
-							ReserveAmounts, DebitedAmount,
-							ReservedAmount, SessionId, ChargingKey,
-							Address, ServiceNetwork, Rated1,
-							PriceBuckets2, OtherBuckets, NewAcc)
-			end;
-		false ->
-			NewAcc = lists:flatten([Buckets, Acc]),
-			NewPrices = case PriceBuckets2 of
-				[] ->
-					drop_fixed(Prices);
-				_ ->
-					Prices
-			end,
-			charge3(Protocol, Flag, Enabled, ServiceId,
-					Product, NewPrices, DebitAmounts,
-					ReserveAmounts, DebitedAmount,
-					ReservedAmount, SessionId, ChargingKey,
-					Address, ServiceNetwork, Rated1,
-					PriceBuckets2, OtherBuckets, NewAcc)
+							{Units, DA1 + DA3}, {Units, 0},
+							SessionId, ChargingKey, Address, ServiceNetwork,
+							Rated3, PriceBuckets2, OtherBuckets, NewAcc)
+			end
 	end.
 
 %% @doc Apply debit and reserve to provided buckets.

@@ -817,6 +817,8 @@ DIAMETER services may be configured with the following (optional) configuration 
 		<dd>The callback module to be used diameter events (default: ocs_diameter_3gpp_ro_application_cb)</dd>
 	<dt>sub_id_type</dt>
 		<dd>Defines a list of subscription ID types, in order of priority, to use to find a SubscriberID to use for rating. The complete list is [imsi, msisdn, nai, sip, private] (default: [msisdn])</dd>
+	<dt>mscc_success</dt>
+		<dd>CCR level `Result-Code' is `SUCCESS' if `any' or `all' (significant) MSCC `Result-Code' is `SUCCESS'. (default: `all')</dd>
 </dl>
 
 === RADIUS Configuration ===

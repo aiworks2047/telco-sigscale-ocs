@@ -343,7 +343,7 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_INITIAL_REQUEST' = RequestType,
 		'Service-Context-Id' = SvcContextId,
 		'Event-Timestamp' = EventTimestamp} = Request, SessionId,
 		RequestNum, SubscriberIDs, OHost, _DHost, ORealm, _DRealm,
-		IpAddress, Port, _Config) ->
+		IpAddress, Port, Config) ->
 	try
 		{Direction, Address} = direction_address(ServiceInformation),
 		ServiceType = service_type(SvcContextId),
@@ -357,21 +357,12 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_INITIAL_REQUEST' = RequestType,
 		end,
 		SessionAttributes = [{'Session-Id', SessionId}],
 		ServiceUsage = service_usage(MSCC1),
+		Significant = maps:get(mscc_success, Config, all),
 		case ocs_rating:rate(diameter, ServiceType, ServiceNetwork,
 				SubscriberIDs, Timestamp, Address, Direction, initial,
-				SessionAttributes, ServiceUsage) of
+				SessionAttributes, ServiceUsage, Significant) of
 			{ok, ServiceRating} ->
-				F = fun(#{result := quota_limit_reached}) ->
-							true;
-						(#{}) ->
-							false
-				end,
-				ResultCode = case lists:any(F, ServiceRating) of
-					true ->
-						?'DIAMETER_CC_APP_RESULT-CODE_CREDIT_LIMIT_REACHED';
-					false ->
-						?'DIAMETER_BASE_RESULT-CODE_SUCCESS'
-				end,
+				ResultCode = ?'DIAMETER_BASE_RESULT-CODE_SUCCESS',
 				MSCC2 = service_rating(ServiceRating),
 				Reply = diameter_answer(SessionId, MSCC2,
 						ResultCode, OHost, ORealm, RequestType, RequestNum),
@@ -419,7 +410,7 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_UPDATE_REQUEST' = RequestType,
 		'Service-Context-Id' = SvcContextId,
 		'Event-Timestamp' = EventTimestamp} = Request, SessionId,
 		RequestNum, SubscriberIDs, OHost, _DHost, ORealm, _DRealm,
-		IpAddress, Port, _Config) when length(MSCC1) > 0 ->
+		IpAddress, Port, Config) when length(MSCC1) > 0 ->
 	try
 		{Direction, Address} = direction_address(ServiceInformation),
 		ServiceType = service_type(SvcContextId),
@@ -433,9 +424,10 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_UPDATE_REQUEST' = RequestType,
 		end,
 		SessionAttributes = [{'Session-Id', SessionId}],
 		ServiceUsage = service_usage(MSCC1),
+		Significant = maps:get(mscc_success, Config, all),
 		case ocs_rating:rate(diameter, ServiceType, ServiceNetwork,
 				SubscriberIDs, Timestamp, Address, Direction, interim,
-				SessionAttributes, ServiceUsage) of
+				SessionAttributes, ServiceUsage, Significant) of
 			{ok, ServiceRating} ->
 				F = fun(#{result := quota_limit_reached}) ->
 							true;
@@ -495,7 +487,7 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_TERMINATION_REQUEST' = RequestType,
 		'Service-Context-Id' = SvcContextId,
 		'Event-Timestamp' = EventTimestamp} = Request, SessionId,
 		RequestNum, SubscriberIDs, OHost, _DHost, ORealm, _DRealm,
-		IpAddress, Port, _Config) ->
+		IpAddress, Port, Config) ->
 	try
 		{Direction, Address} = direction_address(ServiceInformation),
 		ServiceType = service_type(SvcContextId),
@@ -509,21 +501,12 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_TERMINATION_REQUEST' = RequestType,
 		end,
 		SessionAttributes = [{'Session-Id', SessionId}],
 		ServiceUsage = service_usage(MSCC1),
+		Significant = maps:get(mscc_success, Config, all),
 		case ocs_rating:rate(diameter, ServiceType, ServiceNetwork,
 				SubscriberIDs, Timestamp, Address, Direction, final,
-				SessionAttributes, ServiceUsage) of
+				SessionAttributes, ServiceUsage, Significant) of
 			{ok, ServiceRating, Rated} ->
-				F = fun(#{result := quota_limit_reached}) ->
-							true;
-						(#{}) ->
-							false
-				end,
-				ResultCode = case lists:any(F, ServiceRating) of
-					true ->
-						?'DIAMETER_CC_APP_RESULT-CODE_CREDIT_LIMIT_REACHED';
-					false ->
-						?'DIAMETER_BASE_RESULT-CODE_SUCCESS'
-				end,
+				ResultCode = ?'DIAMETER_BASE_RESULT-CODE_SUCCESS',
 				MSCC2 = service_rating(ServiceRating),
 				Reply = diameter_answer(SessionId, MSCC2,
 						ResultCode, OHost, ORealm, RequestType, RequestNum),
@@ -532,6 +515,10 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_TERMINATION_REQUEST' = RequestType,
 				Reply;
 			ErrorResult when element(1, ErrorResult) == error ->
 				ResultCode = case element(2, ErrorResult) of
+					quota_limit_reached ->
+						?'DIAMETER_CC_APP_RESULT-CODE_CREDIT_LIMIT_REACHED';
+					quota_management_not_applicable ->
+						?'DIAMETER_CC_APP_RESULT-CODE_CREDIT_CONTROL_NOT_APPLICABLE';
 					end_user_service_denied ->
 						?'DIAMETER_CC_APP_RESULT-CODE_END_USER_SERVICE_DENIED';
 					user_unknown ->
@@ -674,7 +661,7 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_EVENT_REQUEST' = RequestType,
 		'Service-Context-Id' = SvcContextId,
 		'Event-Timestamp' = EventTimestamp} = Request, SessionId,
 		RequestNum, SubscriberIDs, OHost, _DHost, ORealm, _DRealm,
-		IpAddress, Port, _Config) ->
+		IpAddress, Port, Config) ->
 	try
 		{Direction, Address} = direction_address(ServiceInformation),
 		ServiceType = service_type(SvcContextId),
@@ -688,21 +675,12 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_EVENT_REQUEST' = RequestType,
 		end,
 		SessionAttributes = [{'Session-Id', SessionId}],
 		ServiceUsage = service_usage(MSCC1),
+		Significant = maps:get(mscc_success, Config, all),
 		case ocs_rating:rate(diameter, ServiceType, ServiceNetwork,
 				SubscriberIDs, Timestamp, Address, Direction, event,
-				SessionAttributes, ServiceUsage) of
+				SessionAttributes, ServiceUsage, Significant) of
 			{ok, ServiceRating, Rated} ->
-				F = fun(#{result := quota_limit_reached}) ->
-							true;
-						(#{}) ->
-							false
-				end,
-				ResultCode = case lists:any(F, ServiceRating) of
-					true ->
-						?'DIAMETER_CC_APP_RESULT-CODE_CREDIT_LIMIT_REACHED';
-					false ->
-						?'DIAMETER_BASE_RESULT-CODE_SUCCESS'
-				end,
+				ResultCode = ?'DIAMETER_BASE_RESULT-CODE_SUCCESS',
 				MSCC2 = service_rating(ServiceRating),
 				Reply = diameter_answer(SessionId, MSCC2,
 						ResultCode, OHost, ORealm, RequestType, RequestNum),
@@ -711,6 +689,10 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_EVENT_REQUEST' = RequestType,
 				Reply;
 			ErrorResult when element(1, ErrorResult) == error ->
 				ResultCode = case element(2, ErrorResult) of
+					quota_limit_reached ->
+						?'DIAMETER_CC_APP_RESULT-CODE_CREDIT_LIMIT_REACHED';
+					quota_management_not_applicable ->
+						?'DIAMETER_CC_APP_RESULT-CODE_CREDIT_CONTROL_NOT_APPLICABLE';
 					end_user_service_denied ->
 						?'DIAMETER_CC_APP_RESULT-CODE_END_USER_SERVICE_DENIED';
 					user_unknown ->

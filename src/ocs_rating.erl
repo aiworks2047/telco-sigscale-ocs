@@ -22,7 +22,7 @@
 -copyright('Copyright (c) 2016 - 2026 SigScale Global Inc.').
 
 %% export the public API
--export([rate/10, rate/13, charge/11, authorize/8]).
+-export([rate/10, rate/11, rate/13, charge/11, authorize/8]).
 -export([session_attributes/1]).
 
 -include("ocs.hrl").
@@ -107,6 +107,53 @@
 				| user_unknown
 				| term().
 %% @doc Rating and charging of multiple services.
+%% @equiv rate(Protocol, ServiceType, ServiceNetwork, SubscriberIDs,
+%% 		Timestamp, Address, Direction, Flag, SessionAttributes,
+%% 		ServiceUsage, all)
+rate(Protocol, ServiceType, ServiceNetwork, SubscriberIDs,
+		Timestamp, Address, Direction, Flag, SessionAttributes,
+		ServiceUsage) ->
+	rate(Protocol, ServiceType, ServiceNetwork, SubscriberIDs,
+			Timestamp, Address, Direction, Flag, SessionAttributes,
+			ServiceUsage, all).
+
+-spec rate(Protocol, ServiceType, ServiceNetwork, SubscriberIDs,
+		Timestamp, Address, Direction, Flag, SessionAttributes,
+		ServiceUsage, Significant) -> Result
+	when
+		Protocol :: radius | diameter | nrf,
+		ServiceType :: ?RADIUSLOGIN | ?RADIUSFRAMED | ?RADIUSVOICE
+				| ?PSDATA | ?'5GCDATA' | ?IMSVOICE | ?VCS | ?MMTel | ?SMS | binary(),
+		ServiceNetwork :: string() | binary() | undefined,
+		SubscriberIDs :: [SubscriberID],
+		SubscriberID :: string() | binary(),
+		Timestamp :: calendar:datetime(),
+		Address :: string() | binary() | undefined,
+		Direction :: answer | originate | undefined,
+		Flag :: initial | interim | final | event,
+		SessionAttributes :: [tuple()],
+		ServiceUsage :: [mscc_usage()],
+		Significant :: any | all,
+		Result :: {ok, ServiceRating}
+				| {ok, ServiceRating, Rated}
+				| {error, Reason}
+				| {error, Reason, SessionList}
+				| {error, Reason, SessionList, Rated},
+		ServiceRating :: [mscc_result()],
+		Rated :: [#rated{}],
+		SessionList :: [{TS :: pos_integer(), SessionAttributes}],
+		Reason :: offer_not_found
+				| product_not_found
+				| service_not_found
+				| invalid_service_type
+				| invalid_bundle_product
+				| quota_limit_reached
+				| end_user_service_denied
+				| end_user_service_rejected
+				| rating_failed
+				| user_unknown
+				| term().
+%% @doc Rating and charging of multiple services.
 %%
 %% 	Performs multiple services credit control (MSCC) within
 %% 	a single transaction with cluster wide ACID
@@ -120,10 +167,17 @@
 %% 	A successful request returns `{ok, ServiceRating}', or
 %% 	`{ok, ServiceRating, Rated}' when `Flag' is `final' or `event'.
 %%
+%% 	A request is successful when the success of multiple services
+%% 	matches the logic in `Significant' (`all | any'). By default
+%% 	all <i>Product Offering Prices</i> (POP) are significant for
+%% 	this evaluation, however any POP assigned a <i>Rating Group</i>
+%% 	may be marked as insignificant, in which case it will not be
+%% 	considered.
+%%
 %% 	A failed request returns `{error, Reason}',
 %% 	`{error, Reason, SessionList}' or
 %% 	`{error, Reason, SessionList, Rated}'.
-%% 	When `Reason' is `out_of_credit' or `end_user_service_denied'
+%% 	When `Reason' is `out_of_credit', or `end_user_service_denied',
 %% 	`SessionList' identifies the set of active sessions
 %% 	for the current `SubscriberID', which may be used to initiate
 %% 	re-authenticate or session terminate requests.
@@ -135,7 +189,7 @@
 %%
 rate(Protocol, ServiceType, ServiceNetwork, SubscriberIDs,
 		{{_, _, _}, {_, _, _}} = Timestamp, Address, Direction,
-		Flag, SessionAttributes, ServiceUsage)
+		Flag, SessionAttributes, ServiceUsage, Significant)
 		when ((Protocol == radius)
 				or (Protocol == diameter) or (Protocol == nrf)),
 		((ServiceNetwork == undefined) orelse is_binary(ServiceNetwork)
@@ -147,8 +201,9 @@ rate(Protocol, ServiceType, ServiceNetwork, SubscriberIDs,
 				or (Direction == undefined)),
 		((Flag == initial) or (Flag == interim)
 				or (Flag == final) or (Flag == event)),
+		length(SessionAttributes) > 0,
 		length(ServiceUsage) > 0,
-		length(SessionAttributes) > 0 ->
+		((Significant == all) orelse (Significant == any)) ->
 	{ok, StickyLocks} = application:get_env(ocs, sticky_locks),
 	ServiceLock = case maps:get(service, StickyLocks, true) of
 		true ->
@@ -247,7 +302,14 @@ rate_mscc(Protocol, ServiceType, ServiceNetwork,
 			Timestamp, Address, Direction, Offer, Flag,
 			DebitAmounts, ReserveAmounts, ServiceType, SessionId1,
 			ChargingKey, ServiceNetwork) of
-		{ok, Granted, Rated, NextBuckets} ->
+		{ok, _Granted, Rated, NextBuckets} when Flag == final ->
+			AccRating1 = [ServiceRating#{result => success} | AccRating],
+			AccRated1 = [Rated | AccRated],
+			rate_mscc(Protocol, ServiceType, ServiceNetwork,
+					Timestamp, Address, Direction, Flag, SessionId,
+					Service, Offer, Product, Buckets, NextBuckets,
+					T, AccRating1, AccRated1, Reason);
+		{ok, Granted, Rated, NextBuckets} when element(2, Granted) > 0 ->
 			AccRating1 = [ServiceRating#{result => success,
 					grant => [Granted]} | AccRating],
 			AccRated1 = [Rated | AccRated],
@@ -255,6 +317,21 @@ rate_mscc(Protocol, ServiceType, ServiceNetwork,
 					Timestamp, Address, Direction, Flag, SessionId,
 					Service, Offer, Product, Buckets, NextBuckets,
 					T, AccRating1, AccRated1, Reason);
+		{ok, {_, 0} = _Granted, [] = _Rated, NextBuckets} ->
+			ServiceRating1 = case lists:keyfind("redirectServer",
+					#char_value_use.name, CharValueUse) of
+				#char_value_use{values = [#char_value{value = RedirectServer}]}
+							when is_list(RedirectServer) ->
+						FUI = #{action => terminate, server => RedirectServer},
+						ServiceRating#{result => quota_limit_reached, fui => FUI};
+					_ ->
+						ServiceRating#{result => quota_limit_reached}
+			end,
+			AccRating1 = [ServiceRating1 | AccRating],
+			rate_mscc(Protocol, ServiceType, ServiceNetwork,
+					Timestamp, Address, Direction, Flag, SessionId,
+					Service, Offer, Product, Buckets, NextBuckets,
+					T, AccRating1, AccRated, Reason);
 		{out_of_credit, Rated, NextBuckets} ->
 			ServiceRating1 = case lists:keyfind("redirectServer",
 					#char_value_use.name, CharValueUse) of
@@ -1031,16 +1108,17 @@ charge1(Protocol, Flag, #service{enabled = Enabled} = Service, ServiceId,
 %% @doc Split and order buckets.
 %% @hidden
 charge2(_Protocol, final = Flag, Enabled, ServiceId, _Product, Buckets,
-		[#price{units = Units} | _ ] = _Prices,
+		[#price{units = Units} = Price | _ ] = _Prices,
 		[] = _DebitAmounts, ReserveAmounts, SessionId, ChargingKey,
 		_Address, _ServiceNetwork, Rated)
 		when ReserveAmounts == undefined; ReserveAmounts == [] ->
 	charge5(Flag, Enabled, ServiceId, Buckets,
 			{Units, 0}, {Units, 0}, {Units, 0}, {Units, 0},
-			SessionId, [Rated], ChargingKey);
+			SessionId, [Rated], ChargingKey, Price);
 charge2(Protocol, Flag, Enabled, ServiceId, Product, Buckets,
-		[#price{units = Units, size = UnitSize, name = PriceName,
-				type = PriceType, currency = Currency} | _ ] = Prices,
+		[#price{units = Units, size = UnitSize,
+				name = PriceName, type = PriceType,
+				currency = Currency} = Price | _ ] = Prices,
 		DebitAmounts, ReserveAmounts, SessionId, ChargingKey,
 		Address, ServiceNetwork, Rated1) ->
 	F = fun(#bucket{remain_amount = RemainAmount})
@@ -1067,7 +1145,7 @@ charge2(Protocol, Flag, Enabled, ServiceId, Product, Buckets,
 			end,
 			charge5(Flag, Enabled, ServiceId, Buckets,
 					DebitAmount, {Units, 0}, ReserveAmount, {Units, 0},
-					SessionId, Rated2, ChargingKey);
+					SessionId, Rated2, ChargingKey, Price);
 		false ->
 			{PriceBuckets, OtherBuckets} = split_by_price(Buckets),
 			charge3(Protocol, Flag, Enabled, ServiceId,
@@ -1080,15 +1158,16 @@ charge2(Protocol, Flag, Enabled, ServiceId, Product, Buckets,
 %% @doc Determine POP and amount of debit and reserve.
 %% @hidden
 charge3(_Protocol, Flag, false = Enabled, ServiceId, _Product,
-		[#price{units = Units} | _ ] = _Prices,
+		[#price{units = Units} = Price| _ ] = _Prices,
 		_DebitAmounts, _ReserveAmounts, _DebitedAmount, _ReservedAmount,
 		SessionId, ChargingKey, _Address, _ServiceNetwork, Rated,
 		PriceBuckets, OtherBuckets, Acc) ->
 	NewBuckets = lists:flatten([PriceBuckets, Acc, OtherBuckets]),
 	charge5(Flag, Enabled, ServiceId, NewBuckets,
 			{Units, 0}, {Units, 0}, {Units, 0}, {Units, 0},
-			SessionId, Rated, ChargingKey);
-charge3(_Protocol, Flag, Enabled, ServiceId, _Product, _Prices,
+			SessionId, Rated, ChargingKey, Price);
+charge3(_Protocol, Flag, Enabled, ServiceId, _Product,
+		[Price| _ ] = _Prices,
 		[{Units, DA1} = DebitAmount] = _DebitAmounts,
 		[{Units, RA1} = ReserveAmount] = _ReserveAmounts,
 		{Units, DA2} = DebitedAmount, {Units, RA2} = ReservedAmount,
@@ -1098,7 +1177,7 @@ charge3(_Protocol, Flag, Enabled, ServiceId, _Product, _Prices,
 	NewBuckets = lists:flatten([PriceBuckets, Acc, OtherBuckets]),
 	charge5(Flag, Enabled, ServiceId, NewBuckets,
 			DebitAmount, DebitedAmount, ReserveAmount, ReservedAmount,
-			SessionId, Rated, ChargingKey);
+			SessionId, Rated, ChargingKey, Price);
 charge3(Protocol, Flag, Enabled, ServiceId, Product,
 		[#price{type = usage, units = Units} | _ ] = Prices,
 		DebitAmounts, ReserveAmounts, {undefined, 0}, {undefined, 0},
@@ -1200,7 +1279,7 @@ charge3(_Protocol, Flag, Enabled, ServiceId, Product,
 	NewBuckets2 = lists:flatten([Acc, NewBuckets1]),
 	charge5(Flag, Enabled, ServiceId, NewBuckets2,
 			DebitAmount, NewDebitedAmount, {Units, RA2}, NewReservedAmount,
-			SessionId, Rated, ChargingKey);
+			SessionId, Rated, ChargingKey, Price);
 charge3(Protocol, final = Flag, Enabled, ServiceId, Product,
 		[#price{type = usage, units = Units} | _ ] = Prices,
 		DebitAmounts, ReserveAmounts, DebitedAmount, ReservedAmount,
@@ -1235,7 +1314,7 @@ charge3(_Protocol, final = Flag, Enabled, ServiceId, Product,
 	NewBuckets2 = lists:flatten([Acc, NewBuckets1]),
 	charge5(Flag, Enabled, ServiceId, NewBuckets2,
 			DebitAmount, NewDebitedAmount, ReserveAmount, ReservedAmount,
-			SessionId, Rated3, ChargingKey);
+			SessionId, Rated3, ChargingKey, Price);
 charge3(_Protocol, event = Flag, Enabled, ServiceId, Product,
 		[#price{type = usage, units = Units,
 				size = UnitSize} = Price | _ ] = _Prices,
@@ -1260,13 +1339,13 @@ charge3(_Protocol, event = Flag, Enabled, ServiceId, Product,
 			NewBuckets2 = lists:flatten([Acc, NewBuckets1]),
 			charge5(Flag, Enabled, ServiceId, NewBuckets2,
 					DebitAmount, NewDebitedAmount, {Units, 0}, {Units, 0},
-					SessionId, Rated3, ChargingKey);
+					SessionId, Rated3, ChargingKey, Price);
 		{{Units, DA3}, {Units, 0}, _NewBuckets1, _Rated2}
 				when DA3 < DA2  ->
 			NewBuckets2 = lists:flatten([Acc, OtherBuckets]),
 			charge5(Flag, Enabled, ServiceId, NewBuckets2,
 					DebitAmount, DebitedAmount, {Units, 0}, {Units, 0},
-					SessionId, Rated1, ChargingKey)
+					SessionId, Rated1, ChargingKey, Price)
 	end;
 charge3(Protocol, initial = Flag, Enabled, ServiceId, Product,
 		[#price{type = tariff, units = Units,
@@ -1301,7 +1380,7 @@ charge3(Protocol, initial = Flag, Enabled, ServiceId, Product,
 			NewBuckets2 = lists:flatten([Acc, NewBuckets1]),
 			charge5(Flag, Enabled, ServiceId, NewBuckets2,
 					DebitAmount, NewDebitedAmount, ReserveAmount,
-					NewReservedAmount, SessionId, Rated, ChargingKey);
+					NewReservedAmount, SessionId, Rated, ChargingKey, Price2);
 		undefined ->
 			charge3(Protocol, Flag, Enabled, ServiceId, Product,
 					T, DebitAmounts, ReserveAmounts,
@@ -1352,7 +1431,7 @@ charge3(Protocol, interim = Flag, Enabled, ServiceId, Product,
 			charge5(Flag, Enabled, ServiceId, NewBuckets2,
 					{Units, DA2}, NewDebitedAmount,
 					ReserveAmount, NewReservedAmount,
-					SessionId, Rated, ChargingKey);
+					SessionId, Rated, ChargingKey, Price2);
 		undefined ->
 			charge3(Protocol, Flag, Enabled, ServiceId, Product,
 					T, DebitAmounts, ReserveAmounts,
@@ -1397,7 +1476,7 @@ charge3(Protocol, final = Flag, Enabled, ServiceId, Product,
 			charge5(Flag, Enabled, ServiceId, NewBuckets2,
 					{Units, DA2}, NewDebitedAmount,
 					ReserveAmount, {Units, 0},
-					SessionId, Rated3, ChargingKey);
+					SessionId, Rated3, ChargingKey, Price2);
 		undefined ->
 			charge3(Protocol, Flag, Enabled, ServiceId,
 					Product, T, DebitAmounts, ReserveAmounts,
@@ -1438,14 +1517,14 @@ charge3(Protocol, event = Flag, Enabled, ServiceId, Product,
 					charge5(Flag, Enabled, ServiceId, NewBuckets2,
 							DebitAmount, NewDebitedAmount,
 							{Units, 0}, {Units, 0}, SessionId,
-							Rated3, ChargingKey);
+							Rated3, ChargingKey, Price2);
 				{{Units, DA3}, {Units, 0}, _NewBuckets1, _Rated2}
 						when DA3 < DA2 ->
 					NewBuckets2 = lists:flatten([Acc, OtherBuckets]),
 					charge5(Flag, Enabled, ServiceId, NewBuckets2,
 							DebitAmount, {Units, DA1},
 							{Units, 0}, {Units, 0}, SessionId,
-							Rated1, ChargingKey)
+							Rated1, ChargingKey, Price2)
 			end;
 		undefined ->
 			charge3(Protocol, Flag, Enabled, ServiceId,
@@ -1590,7 +1669,7 @@ charge_fixed2(Protocol, Flag, Enabled, ServiceId, Product, Prices,
 			charge5(Flag, Enabled, ServiceId, NewBuckets2,
 					DebitAmount, {Units, DA1 + DA3},
 					ReserveAmount, {Units, RA1 + RA3},
-					SessionId, Rated, ChargingKey);
+					SessionId, Rated, ChargingKey, Price);
 		{{Units, DA3}, {Units, RA3}, NewBuckets1, undefined}
 				when PriceBuckets2 /= [] ->
 			NewAcc = lists:flatten([NewBuckets1, Acc]),
@@ -1609,7 +1688,7 @@ charge_fixed2(Protocol, Flag, Enabled, ServiceId, Product, Prices,
 					charge5(Flag, Enabled, ServiceId, NewBuckets2,
 							DebitAmount, {Units, DA1 + DA3},
 							ReserveAmount, {Units, RA1 + RA3},
-							SessionId, Rated, ChargingKey);
+							SessionId, Rated, ChargingKey, Price);
 				NewPrices ->
 					NewAcc = lists:flatten([NewBuckets1, Acc]),
 					charge3(Protocol, Flag, Enabled,
@@ -1651,7 +1730,7 @@ charge_fixed2(Protocol, final = Flag,
 			charge5(Flag, Enabled, ServiceId, NewBuckets2,
 					DebitAmount, {Units, DA1 + DA3},
 					{Units, 0}, {Units, 0}, SessionId, Rated3,
-					ChargingKey);
+					ChargingKey, Price);
 		{{Units, DA3}, {Units, 0}, NewBuckets1, Rated2}
 				when PriceBuckets2 /= [] ->
 			Rated3 = collect_rated([Rated1, Rated2]),
@@ -1672,7 +1751,7 @@ charge_fixed2(Protocol, final = Flag,
 					charge5(Flag, Enabled, ServiceId, NewBuckets2,
 							DebitAmount, {Units, DA1 + DA3},
 							{Units, 0}, {Units, 0},
-							SessionId, Rated3, ChargingKey);
+							SessionId, Rated3, ChargingKey, Price);
 				NewPrices ->
 					NewAcc = lists:flatten([NewBuckets1, Acc]),
 					charge3(Protocol, Flag, Enabled,
@@ -1710,7 +1789,7 @@ charge_fixed2(Protocol, event = Flag,
 			charge5(Flag, Enabled, ServiceId, NewBuckets2,
 					DebitAmount, {Units, DA1 + DA3},
 					{Units, 0}, {Units, 0},
-					SessionId, Rated3, ChargingKey);
+					SessionId, Rated3, ChargingKey, Price);
 		{{Units, DA3}, {Units, 0}, NewBuckets1, Rated2}
 				when PriceBuckets2 /= [] ->
 			Rated3 = collect_rated([Rated1, Rated2]),
@@ -1731,7 +1810,7 @@ charge_fixed2(Protocol, event = Flag,
 					charge5(Flag, Enabled, ServiceId, NewBuckets2,
 							DebitAmount, {Units, DA1 + DA3},
 							{Units, 0}, {Units, 0},
-							SessionId, Rated3, ChargingKey);
+							SessionId, Rated3, ChargingKey, Price);
 				NewPrices ->
 					NewAcc = lists:flatten([NewBuckets1, Acc]),
 					charge3(Protocol, Flag, Enabled,
@@ -2020,7 +2099,7 @@ charge4(event, _Enabled, ServiceId,
 
 -spec charge5(Flag, Enabled, ServiceId, Buckets,
 		Charge, Charged, Reserve, Reserved,
-		SessionId, Rated, ChargingKey) -> Result
+		SessionId, Rated, ChargingKey, Price) -> Result
 	when
 		Flag :: initial | interim | final | event,
 		Enabled :: boolean(),
@@ -2035,6 +2114,7 @@ charge4(event, _Enabled, ServiceId,
 		SessionId :: [tuple()],
 		Rated :: [#rated{}],
 		ChargingKey :: integer() | undefined,
+		Price :: #price{},
 		Result :: {ok, Granted, Rated, NewBuckets}
 				| {out_of_credit, Rated, NewBuckets}
 				| {disabled, NewBuckets},
@@ -2044,7 +2124,7 @@ charge4(event, _Enabled, ServiceId,
 %% @hidden
 charge5(final = _Flag, _Enabled, ServiceId, Buckets,
 		{Units, Charge}, {Units, Charged}, {Units, 0}, {Units, 0},
-		SessionId, Rated, ChargingKey)
+		SessionId, Rated, ChargingKey, _Price)
 		when Charged >= Charge ->
 	Refund = {Units, Charged - Charge},
 	{Debits, NewBuckets} = get_final(ServiceId,
@@ -2053,38 +2133,56 @@ charge5(final = _Flag, _Enabled, ServiceId, Buckets,
 	{ok, {Units, 0}, Rated1, NewBuckets};
 charge5(final = _Flag, _Enabled, ServiceId, Buckets,
 		{Units, _Charge}, {Units, _Charged}, {Units, 0}, {Units, 0},
-		SessionId, Rated, ChargingKey) ->
+		SessionId, Rated, ChargingKey, Price) ->
 	{Debits, NewBuckets} = get_final(ServiceId,
 			ChargingKey, SessionId, {Units, 0}, Buckets),
 	Rated1 = rated(Debits, Rated),
-	{out_of_credit, Rated1, NewBuckets};
+	case lists:keyfind("significant",
+			#char_value_use.name, Price#price.char_value_use) of
+		#char_value_use{values = [#char_value{value = false}]} ->
+			{ok, {Units, 0}, Rated1, NewBuckets};
+		_ ->
+			{out_of_credit, Rated1, NewBuckets}
+	end;
 charge5(_Flag, false = _Enabled, ServiceId, Buckets,
 		{Units, _Charge}, {Units, _Charged}, {Units, _Reserve}, {Units, _Reserved},
-		SessionId, _Rated, ChargingKey) ->
+		SessionId, _Rated, ChargingKey, _Price) ->
 % @todo charge final reported usage
 	NewBuckets = refund(ServiceId, ChargingKey, SessionId, Buckets),
 	{disabled, NewBuckets};
 charge5(Flag, _Enabled, ServiceId, Buckets,
 		{Units, Charge}, {Units, Charged}, {Units, Reserve}, {Units, Reserved},
-		SessionId, _Rated, ChargingKey)
+		SessionId, _Rated, ChargingKey, Price)
 		when ((Flag == initial) or (Flag == interim)),
 		Charged < Charge; Reserved < Reserve ->
 	NewBuckets = refund(ServiceId, ChargingKey, SessionId, Buckets),
-	{out_of_credit, [], NewBuckets};
+	case lists:keyfind("significant",
+			#char_value_use.name, Price#price.char_value_use) of
+		#char_value_use{values = [#char_value{value = false}]} ->
+			{ok, {Units, 0}, [], NewBuckets};
+		_ ->
+			{out_of_credit, [], NewBuckets}
+	end;
 charge5(Flag, _Enabled, _ServiceId, Buckets,
 		{Units, _Charge}, {Units, _Charged}, {Units, _Reserve}, {Units, Reserved},
-		_SessionId, _Rated, _ChargingKey)
+		_SessionId, _Rated, _ChargingKey, _Price)
 		when Flag == initial; Flag == interim ->
 	{ok, {Units, Reserved}, [], Buckets};
 charge5(event = _Flag, _Enabled, _ServiceId, Buckets,
 		{Units, Charge}, {Units, Charged}, {Units, 0}, {Units, 0},
-		_SessionId, Rated, _ChargingKey)
+		_SessionId, Rated, _ChargingKey, _Price)
 		when Charged >= Charge ->
 	{ok, {Units, Charged}, Rated, Buckets};
 charge5(event = _Flag, _Enabled, _ServiceId, Buckets,
-		{Units, _Charge}, {Units, _Charged}, {Units, 0}, {Units, 0},
-		_SessionId, Rated, _ChargingKey) ->
-	{out_of_credit, Rated, Buckets}.
+		{Units, _Charge}, {Units, Charged}, {Units, 0}, {Units, 0},
+		_SessionId, Rated, _ChargingKey, Price) ->
+	case lists:keyfind("significant",
+			#char_value_use.name, Price#price.char_value_use) of
+		#char_value_use{values = [#char_value{value = false}]} ->
+			{ok, {Units, Charged}, Rated, Buckets};
+		_ ->
+			{out_of_credit, Rated, Buckets}
+	end.
 
 -spec authorize(Protocol, ServiceType, SubscriberIDs, Password,
 		Timestamp, Address, Direction, SessionAttributes) -> Result

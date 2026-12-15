@@ -1,3 +1,22 @@
+2026-12-15    Vance Shipley <vances@sigscale.org>
+
+	* mscc all|any significant result handling in diameter callback
+	* 3gpp diameter ro configuration for mscc all/any (significant) results
+
+2026-12-14    Vance Shipley <vances@sigscale.org>
+
+	* ok result on insignificant pop out-of-credit
+	* refactor fixed price charging
+	* add tooltip describing fixed price characteristic
+	* update prepaid product specification description of fixed price
+	* test case for multiple fixed price buckets on same pop
+	* rename accumulator variable in charge/3
+	* correct error return values for mscc rate/10
+	* add 'significant' checkbox to product offering price dialogs
+	* add 'significant' characteristic in rated plan product specification
+	* correct error return values for mscc rate/10
+	* diameter configuration examples for 3gpp realms
+
 2026-11-19    Vance Shipley <vances@sigscale.org>
 
 	* document sticky_locks app env var

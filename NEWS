@@ -1,3 +1,9 @@
+Deecember 15, 2026
+------------------
+	- DIAMETER accounting service option for MSCC Result-Code combination logic
+	- Add 'significant' characteristic in rated plan Product Specification
+	- Add 'significant' checkbox to Product Offering Price dialogs
+
 November 19, 2026
 -----------------
 	- Single transaction rating of multiple services (MSCC): ocs:rate/10
@@ -18,7 +24,7 @@ October 5, 2026
 
 October 3, 2026
 ---------------
-	- Auth log query equivalent capabilities as acct log query 
+	- Auth log query equivalent capabilities as acct log query
 
 September 27, 2026
 ------------------
@@ -33,7 +39,7 @@ September 22, 2026
 
 September 19, 2026
 ------------------
-	- Correct User Location Information in CDR 
+	- Correct User Location Information in CDR
 	- Improved error reporting in escripts
 	- Warn on failure to load (optional) SNMP MIBs
 	- Fix missing VCS charging information in CDR
@@ -62,7 +68,7 @@ June 3, 2026
 
 May 28 2026
 ------------
-	- PWA dashboard includes Nrf Rating statistics 
+	- PWA dashboard includes Nrf Rating statistics
 	- Health API includes Nrf Rating statistics
 
 May 27 2026
@@ -82,7 +88,7 @@ May 22, 2026
 
 May 20, 2026
 ------------
-	- Nrf CODEC improvements 
+	- Nrf CODEC improvements
 	- Shortcut command fix for diameter statistics
 	- Shortcut command fix for auth log query
 

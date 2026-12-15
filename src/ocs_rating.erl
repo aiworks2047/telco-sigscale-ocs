@@ -22,7 +22,7 @@
 -copyright('Copyright (c) 2016 - 2026 SigScale Global Inc.').
 
 %% export the public API
--export([rate/10, rate/11, rate/13, charge/11, authorize/8]).
+-export([rate/10, rate/13, charge/11, authorize/8]).
 -export([session_attributes/1]).
 
 -include("ocs.hrl").
@@ -53,7 +53,8 @@
 		service_id => 0..4294967295,
 		grant => [mscc_amount()],
 		fui => fui(),
-		price => #price{}}.
+		price => #price{},
+		significant => boolean()}.
 -type bucket() :: #bucket{}.
 
 % calendar:datetime_to_gregorian_seconds({{1970,1,1},{0,0,0}})
@@ -100,54 +101,6 @@
 				| service_not_found
 				| invalid_service_type
 				| invalid_bundle_product
-				| quota_limit_reached
-				| end_user_service_denied
-				| end_user_service_rejected
-				| rating_failed
-				| user_unknown
-				| term().
-%% @doc Rating and charging of multiple services.
-%% @equiv rate(Protocol, ServiceType, ServiceNetwork, SubscriberIDs,
-%% 		Timestamp, Address, Direction, Flag, SessionAttributes,
-%% 		ServiceUsage, all)
-rate(Protocol, ServiceType, ServiceNetwork, SubscriberIDs,
-		Timestamp, Address, Direction, Flag, SessionAttributes,
-		ServiceUsage) ->
-	rate(Protocol, ServiceType, ServiceNetwork, SubscriberIDs,
-			Timestamp, Address, Direction, Flag, SessionAttributes,
-			ServiceUsage, all).
-
--spec rate(Protocol, ServiceType, ServiceNetwork, SubscriberIDs,
-		Timestamp, Address, Direction, Flag, SessionAttributes,
-		ServiceUsage, Significant) -> Result
-	when
-		Protocol :: radius | diameter | nrf,
-		ServiceType :: ?RADIUSLOGIN | ?RADIUSFRAMED | ?RADIUSVOICE
-				| ?PSDATA | ?'5GCDATA' | ?IMSVOICE | ?VCS | ?MMTel | ?SMS | binary(),
-		ServiceNetwork :: string() | binary() | undefined,
-		SubscriberIDs :: [SubscriberID],
-		SubscriberID :: string() | binary(),
-		Timestamp :: calendar:datetime(),
-		Address :: string() | binary() | undefined,
-		Direction :: answer | originate | undefined,
-		Flag :: initial | interim | final | event,
-		SessionAttributes :: [tuple()],
-		ServiceUsage :: [mscc_usage()],
-		Significant :: any | all,
-		Result :: {ok, ServiceRating}
-				| {ok, ServiceRating, Rated}
-				| {error, Reason}
-				| {error, Reason, SessionList}
-				| {error, Reason, SessionList, Rated},
-		ServiceRating :: [mscc_result()],
-		Rated :: [#rated{}],
-		SessionList :: [{TS :: pos_integer(), SessionAttributes}],
-		Reason :: offer_not_found
-				| product_not_found
-				| service_not_found
-				| invalid_service_type
-				| invalid_bundle_product
-				| quota_limit_reached
 				| end_user_service_denied
 				| end_user_service_rejected
 				| rating_failed
@@ -159,7 +112,7 @@ rate(Protocol, ServiceType, ServiceNetwork, SubscriberIDs,
 %% 	a single transaction with cluster wide ACID
 %% 	(atomicity, consistency, isolation, durability) guarantees.
 %%
-%% 	Serice usage for each <i>Rating Group</i> (<i>Charging Key</i>)
+%% 	Service usage for each <i>Rating Group</i> (<i>Charging Key</i>)
 %% 	is described in an `mscc_usage()' within `ServiceUsage'. The
 %% 	result for each <i>Rating Group</i> is reported in an
 %% 	`mscc_result()' within `ServiceRating'.
@@ -167,29 +120,17 @@ rate(Protocol, ServiceType, ServiceNetwork, SubscriberIDs,
 %% 	A successful request returns `{ok, ServiceRating}', or
 %% 	`{ok, ServiceRating, Rated}' when `Flag' is `final' or `event'.
 %%
-%% 	A request is successful when the success of multiple services
-%% 	matches the logic in `Significant' (`all | any'). By default
-%% 	all <i>Product Offering Prices</i> (POP) are significant for
-%% 	this evaluation, however any POP assigned a <i>Rating Group</i>
-%% 	may be marked as insignificant, in which case it will not be
-%% 	considered.
-%%
 %% 	A failed request returns `{error, Reason}',
 %% 	`{error, Reason, SessionList}' or
 %% 	`{error, Reason, SessionList, Rated}'.
-%% 	When `Reason' is `out_of_credit', or `end_user_service_denied',
-%% 	`SessionList' identifies the set of active sessions
-%% 	for the current `SubscriberID', which may be used to initiate
-%% 	re-authenticate or session terminate requests.
 %%
-%% 	Note: An `{ok, ServiceRating, [Rated]}' indicates only that
-%% 	a `ServiceRating' was constructed successfully, the result
-%% 	for some or all <i>Rating Groups</i> may be unsuccessful
-%% 	(i.e. `out_of_credit').
+%% 	Note: An `{ok, ServiceRating, [Rated]}' return value indicates
+%% 	only that a `ServiceRating' was constructed successfully, the
+%% 	result for some or all <i>Rating Groups</i> may be unsuccessful.
 %%
 rate(Protocol, ServiceType, ServiceNetwork, SubscriberIDs,
 		{{_, _, _}, {_, _, _}} = Timestamp, Address, Direction,
-		Flag, SessionAttributes, ServiceUsage, Significant)
+		Flag, SessionAttributes, ServiceUsage)
 		when ((Protocol == radius)
 				or (Protocol == diameter) or (Protocol == nrf)),
 		((ServiceNetwork == undefined) orelse is_binary(ServiceNetwork)
@@ -202,8 +143,7 @@ rate(Protocol, ServiceType, ServiceNetwork, SubscriberIDs,
 		((Flag == initial) or (Flag == interim)
 				or (Flag == final) or (Flag == event)),
 		length(SessionAttributes) > 0,
-		length(ServiceUsage) > 0,
-		((Significant == all) orelse (Significant == any)) ->
+		length(ServiceUsage) > 0 ->
 	{ok, StickyLocks} = application:get_env(ocs, sticky_locks),
 	ServiceLock = case maps:get(service, StickyLocks, true) of
 		true ->
@@ -317,30 +257,34 @@ rate_mscc(Protocol, ServiceType, ServiceNetwork,
 					Timestamp, Address, Direction, Flag, SessionId,
 					Service, Offer, Product, Buckets, NextBuckets,
 					T, AccRating1, AccRated1, Reason);
-		{ok, {_, 0} = _Granted, [] = _Rated, NextBuckets} ->
-			ServiceRating1 = case lists:keyfind("redirectServer",
-					#char_value_use.name, CharValueUse) of
-				#char_value_use{values = [#char_value{value = RedirectServer}]}
-							when is_list(RedirectServer) ->
-						FUI = #{action => terminate, server => RedirectServer},
-						ServiceRating#{result => quota_limit_reached, fui => FUI};
-					_ ->
-						ServiceRating#{result => quota_limit_reached}
-			end,
-			AccRating1 = [ServiceRating1 | AccRating],
-			rate_mscc(Protocol, ServiceType, ServiceNetwork,
-					Timestamp, Address, Direction, Flag, SessionId,
-					Service, Offer, Product, Buckets, NextBuckets,
-					T, AccRating1, AccRated, Reason);
 		{out_of_credit, Rated, NextBuckets} ->
 			ServiceRating1 = case lists:keyfind("redirectServer",
 					#char_value_use.name, CharValueUse) of
 				#char_value_use{values = [#char_value{value = RedirectServer}]}
+						when is_list(RedirectServer) ->
+					FUI = #{action => terminate, server => RedirectServer},
+					ServiceRating#{result => quota_limit_reached, fui => FUI};
+				_ ->
+					ServiceRating#{result => quota_limit_reached}
+			end,
+			AccRating1 = [ServiceRating1 | AccRating],
+			AccRated1 = [Rated | AccRated],
+			rate_mscc(Protocol, ServiceType, ServiceNetwork,
+					Timestamp, Address, Direction, Flag, SessionId,
+					Service, Offer, Product, Buckets, NextBuckets,
+					T, AccRating1, AccRated1, Reason);
+		{out_of_credit, Rated, NextBuckets, Significant} ->
+			ServiceRating1 = case lists:keyfind("redirectServer",
+					#char_value_use.name, CharValueUse) of
+				#char_value_use{values = [#char_value{value = RedirectServer}]}
 							when is_list(RedirectServer) ->
-						FUI = #{action => terminate, server => RedirectServer},
-						ServiceRating#{result => quota_limit_reached, fui => FUI};
-					_ ->
-						ServiceRating#{result => quota_limit_reached}
+					FUI = #{action => terminate, server => RedirectServer},
+					ServiceRating#{result => quota_limit_reached,
+							significant => Significant,
+							fui => FUI};
+				_ ->
+					ServiceRating#{result => quota_limit_reached,
+							significant => Significant}
 			end,
 			AccRating1 = [ServiceRating1 | AccRating],
 			AccRated1 = [Rated | AccRated],
@@ -674,7 +618,9 @@ rate1(Protocol, #service{enabled = Enabled} = Service, ServiceId,
 						{ok, Service1, Granted, Rated, DeletedBuckets, AccBalance}
 			end,
 			{Result, RedirectServerAddress};
-		{out_of_credit, Rated, NewBuckets} ->
+		OutOfCredit when element(1, OutOfCredit) == out_of_credit ->
+			Rated = element(2, OutOfCredit),
+			NewBuckets = element(3, OutOfCredit),
 			#service{session_attributes = SessionList} = Service,
 			{NewBRefs, DeletedBuckets} = update_buckets(Product#product.balance,
 					Buckets, NewBuckets),
@@ -1075,7 +1021,9 @@ charge1(Protocol, Flag, #service{enabled = Enabled} = Service, ServiceId,
 						{ok, Service1, Granted, Rated1, DeletedBuckets, AccBalance}
 			end,
 			{Result, RedirectServerAddress};
-		{out_of_credit, Rated1, NewBuckets} ->
+		OutOfCredit when element(1, OutOfCredit) == out_of_credit ->
+			Rated1 = element(2, OutOfCredit),
+			NewBuckets = element(3, OutOfCredit),
 			#service{session_attributes = SessionList} = Service,
 			{NewBRefs, DeletedBuckets} = update_buckets(Product#product.balance,
 					Buckets, NewBuckets),
@@ -2117,9 +2065,11 @@ charge4(event, _Enabled, ServiceId,
 		Price :: #price{},
 		Result :: {ok, Granted, Rated, NewBuckets}
 				| {out_of_credit, Rated, NewBuckets}
+				| {out_of_credit, Rated, NewBuckets, Significant}
 				| {disabled, NewBuckets},
 		Granted :: {UnitType, Amount},
-		NewBuckets :: [#bucket{}].
+		NewBuckets :: [#bucket{}],
+		Significant :: boolean().
 %% @doc Finalize charging.
 %% @hidden
 charge5(final = _Flag, _Enabled, ServiceId, Buckets,
@@ -2140,7 +2090,7 @@ charge5(final = _Flag, _Enabled, ServiceId, Buckets,
 	case lists:keyfind("significant",
 			#char_value_use.name, Price#price.char_value_use) of
 		#char_value_use{values = [#char_value{value = false}]} ->
-			{ok, {Units, 0}, Rated1, NewBuckets};
+			{out_of_credit, Rated1, NewBuckets, false};
 		_ ->
 			{out_of_credit, Rated1, NewBuckets}
 	end;
@@ -2159,7 +2109,7 @@ charge5(Flag, _Enabled, ServiceId, Buckets,
 	case lists:keyfind("significant",
 			#char_value_use.name, Price#price.char_value_use) of
 		#char_value_use{values = [#char_value{value = false}]} ->
-			{ok, {Units, 0}, [], NewBuckets};
+			{out_of_credit, [], NewBuckets, false};
 		_ ->
 			{out_of_credit, [], NewBuckets}
 	end;
@@ -2174,12 +2124,12 @@ charge5(event = _Flag, _Enabled, _ServiceId, Buckets,
 		when Charged >= Charge ->
 	{ok, {Units, Charged}, Rated, Buckets};
 charge5(event = _Flag, _Enabled, _ServiceId, Buckets,
-		{Units, _Charge}, {Units, Charged}, {Units, 0}, {Units, 0},
+		{Units, _Charge}, {Units, _Charged}, {Units, 0}, {Units, 0},
 		_SessionId, Rated, _ChargingKey, Price) ->
 	case lists:keyfind("significant",
 			#char_value_use.name, Price#price.char_value_use) of
 		#char_value_use{values = [#char_value{value = false}]} ->
-			{ok, {Units, Charged}, Rated, Buckets};
+			{out_of_credit, Rated, Buckets, false};
 		_ ->
 			{out_of_credit, Rated, Buckets}
 	end.

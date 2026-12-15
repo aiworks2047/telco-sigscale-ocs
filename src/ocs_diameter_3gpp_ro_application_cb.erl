@@ -357,20 +357,20 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_INITIAL_REQUEST' = RequestType,
 		end,
 		SessionAttributes = [{'Session-Id', SessionId}],
 		ServiceUsage = service_usage(MSCC1),
-		Significant = maps:get(mscc_success, Config, all),
 		case ocs_rating:rate(diameter, ServiceType, ServiceNetwork,
 				SubscriberIDs, Timestamp, Address, Direction, initial,
-				SessionAttributes, ServiceUsage, Significant) of
+				SessionAttributes, ServiceUsage) of
 			{ok, ServiceRating} ->
-				ResultCode = ?'DIAMETER_BASE_RESULT-CODE_SUCCESS',
+				Logic = maps:get(mscc_success, Config, all),
+				ResultCode = mscc_result(Logic, ServiceRating),
 				MSCC2 = service_rating(ServiceRating),
 				Reply = diameter_answer(SessionId, MSCC2,
 						ResultCode, OHost, ORealm, RequestType, RequestNum),
 				ok = ocs_log:acct_log(diameter, Server,
 						accounting_event_type(RequestType), Request, Reply, undefined),
 				Reply;
-			{error, Reason} ->
-				ResultCode = case Reason of
+			ErrorResult when element(1, ErrorResult) == error ->
+				ResultCode = case element(2, ErrorResult) of
 					quota_limit_reached ->
 						?'DIAMETER_CC_APP_RESULT-CODE_CREDIT_LIMIT_REACHED';
 					quota_management_not_applicable ->
@@ -379,7 +379,7 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_INITIAL_REQUEST' = RequestType,
 						?'DIAMETER_CC_APP_RESULT-CODE_END_USER_SERVICE_DENIED';
 					user_unknown ->
 						?'DIAMETER_CC_APP_RESULT-CODE_USER_UNKNOWN';
-					_ ->
+					Reason ->
 						error_logger:error_report(["Rating Error",
 								{module, ?MODULE}, {error, Reason},
 								{origin_host, OHost}, {origin_realm, ORealm},
@@ -424,30 +424,20 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_UPDATE_REQUEST' = RequestType,
 		end,
 		SessionAttributes = [{'Session-Id', SessionId}],
 		ServiceUsage = service_usage(MSCC1),
-		Significant = maps:get(mscc_success, Config, all),
 		case ocs_rating:rate(diameter, ServiceType, ServiceNetwork,
 				SubscriberIDs, Timestamp, Address, Direction, interim,
-				SessionAttributes, ServiceUsage, Significant) of
+				SessionAttributes, ServiceUsage) of
 			{ok, ServiceRating} ->
-				F = fun(#{result := quota_limit_reached}) ->
-							true;
-						(#{}) ->
-							false
-				end,
-				ResultCode = case lists:any(F, ServiceRating) of
-					true ->
-						?'DIAMETER_CC_APP_RESULT-CODE_CREDIT_LIMIT_REACHED';
-					false ->
-						?'DIAMETER_BASE_RESULT-CODE_SUCCESS'
-				end,
+				Logic = maps:get(mscc_success, Config, all),
+				ResultCode = mscc_result(Logic, ServiceRating),
 				MSCC2 = service_rating(ServiceRating),
 				Reply = diameter_answer(SessionId, MSCC2,
 						ResultCode, OHost, ORealm, RequestType, RequestNum),
 				ok = ocs_log:acct_log(diameter, Server,
 						accounting_event_type(RequestType), Request, Reply, undefined),
 				Reply;
-			{error, Reason} ->
-				ResultCode = case Reason of
+			ErrorResult when element(1, ErrorResult) == error ->
+				ResultCode = case element(2, ErrorResult) of
 					quota_limit_reached ->
 						?'DIAMETER_CC_APP_RESULT-CODE_CREDIT_LIMIT_REACHED';
 					quota_management_not_applicable ->
@@ -456,7 +446,7 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_UPDATE_REQUEST' = RequestType,
 						?'DIAMETER_CC_APP_RESULT-CODE_END_USER_SERVICE_DENIED';
 					user_unknown ->
 						?'DIAMETER_CC_APP_RESULT-CODE_USER_UNKNOWN';
-					_ ->
+					Reason ->
 						error_logger:error_report(["Rating Error",
 								{module, ?MODULE}, {error, Reason},
 								{origin_host, OHost}, {origin_realm, ORealm},
@@ -501,12 +491,12 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_TERMINATION_REQUEST' = RequestType,
 		end,
 		SessionAttributes = [{'Session-Id', SessionId}],
 		ServiceUsage = service_usage(MSCC1),
-		Significant = maps:get(mscc_success, Config, all),
 		case ocs_rating:rate(diameter, ServiceType, ServiceNetwork,
 				SubscriberIDs, Timestamp, Address, Direction, final,
-				SessionAttributes, ServiceUsage, Significant) of
+				SessionAttributes, ServiceUsage) of
 			{ok, ServiceRating, Rated} ->
-				ResultCode = ?'DIAMETER_BASE_RESULT-CODE_SUCCESS',
+				Logic = maps:get(mscc_success, Config, all),
+				ResultCode = mscc_result(Logic, ServiceRating),
 				MSCC2 = service_rating(ServiceRating),
 				Reply = diameter_answer(SessionId, MSCC2,
 						ResultCode, OHost, ORealm, RequestType, RequestNum),
@@ -675,12 +665,12 @@ process_request1(?'3GPP_CC-REQUEST-TYPE_EVENT_REQUEST' = RequestType,
 		end,
 		SessionAttributes = [{'Session-Id', SessionId}],
 		ServiceUsage = service_usage(MSCC1),
-		Significant = maps:get(mscc_success, Config, all),
 		case ocs_rating:rate(diameter, ServiceType, ServiceNetwork,
 				SubscriberIDs, Timestamp, Address, Direction, event,
-				SessionAttributes, ServiceUsage, Significant) of
+				SessionAttributes, ServiceUsage) of
 			{ok, ServiceRating, Rated} ->
-				ResultCode = ?'DIAMETER_BASE_RESULT-CODE_SUCCESS',
+				Significant = maps:get(mscc_success, Config, all),
+				ResultCode = mscc_result(Significant, ServiceRating),
 				MSCC2 = service_rating(ServiceRating),
 				Reply = diameter_answer(SessionId, MSCC2,
 						ResultCode, OHost, ORealm, RequestType, RequestNum),
@@ -1160,4 +1150,90 @@ tbcd(<<A2:4, A1:4, Rest/binary>>, Acc)
 	tbcd(Rest, [A2 + 48, A1 + 48 | Acc]);
 tbcd(<<>>, Acc) ->
 	lists:reverse(Acc).
+
+%% @hidden
+mscc_result(Logic, ServiceRating) ->
+	F = fun(#{significant := false}) ->
+				false;
+			(#{}) ->
+				true
+	end,
+	{Significant, Insignificant} = lists:partition(F, ServiceRating),
+	mscc_result(Logic, Significant, Insignificant).
+%% @hidden
+mscc_result(Logic, Significant, Insignificant) ->
+	F = fun(#{result := success}) ->
+				true;
+			(#{}) ->
+				false
+	end,
+	mscc_result(Logic, Significant, Insignificant, F).
+%% @hidden
+mscc_result(any = _Logic, Significant, Insignificant, F) ->
+	case lists:any(F, Significant) of
+		true ->
+			?'DIAMETER_BASE_RESULT-CODE_SUCCESS';
+		false ->
+			mscc_result1(Significant, Insignificant)
+	end;
+mscc_result(all = _Logic, Significant, Insignificant, F) ->
+	case lists:all(F, Significant) of
+		true ->
+			?'DIAMETER_BASE_RESULT-CODE_SUCCESS';
+		false ->
+			mscc_result1(Significant, Insignificant)
+	end.
+%% @hidden
+mscc_result1([] = _Significant, Insignificant) ->
+	F = fun(#{result := Reason}) ->
+				mscc_result5(Reason)
+	end,
+	mscc_result2(lists:uniq(lists:map(F, Insignificant)));
+mscc_result1(Significant, _Insignificant) ->
+	F = fun(#{result := Reason}) ->
+				mscc_result5(Reason)
+	end,
+	mscc_result2(lists:uniq(lists:map(F, Significant))).
+%% @hidden
+mscc_result2([Reason]) ->
+	Reason;
+mscc_result2(Reasons) ->
+	Reason = ?'DIAMETER_CC_APP_RESULT-CODE_END_USER_SERVICE_DENIED',
+	case lists:member(Reason, Reasons) of
+		true ->
+			Reason;
+		false ->
+			mscc_result3(Reasons)
+	end.
+%% @hidden
+mscc_result3(Reasons) ->
+	Reason = ?'DIAMETER_CC_APP_RESULT-CODE_CREDIT_LIMIT_REACHED',
+	case lists:member(Reason, Reasons) of
+		true ->
+			Reason;
+		false ->
+			mscc_result4(Reasons)
+	end.
+%% @hidden
+mscc_result4(Reasons) ->
+	Reason = ?'DIAMETER_CC_APP_RESULT-CODE_RATING_FAILED',
+	case lists:member(Reason, Reasons) of
+		true ->
+			Reason;
+		false ->
+			hd(Reasons)
+	end.
+%% @hidden
+mscc_result5(success) ->
+	?'DIAMETER_BASE_RESULT-CODE_SUCCESS';
+mscc_result5(quota_limit_reached) ->
+	?'DIAMETER_CC_APP_RESULT-CODE_CREDIT_LIMIT_REACHED';
+mscc_result5(quota_management_not_applicable) ->
+	?'DIAMETER_CC_APP_RESULT-CODE_CREDIT_CONTROL_NOT_APPLICABLE';
+mscc_result5(end_user_service_denied) ->
+	?'DIAMETER_CC_APP_RESULT-CODE_END_USER_SERVICE_DENIED';
+mscc_result5(end_user_service_rejected) ->
+	?'DIAMETER_CC_APP_RESULT-CODE_END_USER_SERVICE_DENIED';
+mscc_result5(rating_failed) ->
+	?'DIAMETER_CC_APP_RESULT-CODE_RATING_FAILED'.
 

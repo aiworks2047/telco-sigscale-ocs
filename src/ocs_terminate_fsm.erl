@@ -145,57 +145,62 @@ idle({call, From} = _EventType, EventContent,
 				ocs_eap_aka:compressed_imsi(CompressedIMSI)
 %			<<?FAST_AKA:6, _/bits>> ->
 		end,
-		{Identity, NasRealm, NasHost, IMSI}
+		NewData = Data#statedata{request = EventContent,
+				from = From, nas_realm = NasRealm, nas_host = NasHost,
+				imsi = IMSI, identity = Identity},
+		mnesia:dirty_index_read(session,  IMSI, #session.imsi)
 	of
-		{Identity1, NasRealm1, NasHost1, IMSI1} ->
-			NewData = Data#statedata{request = EventContent,
-					from = From, nas_realm = NasRealm1, nas_host = NasHost1,
-					imsi = IMSI1, identity = Identity1},
-			F = fun() ->
-					case mnesia:read(session, SessionId, write) of
-						[#session{imsi = IMSI1, hss_realm = undefined}] ->
-							mnesia:delete(session, SessionId, write);
-						[#session{imsi = IMSI1, hss_realm = HR, hss_host = HH}] ->
-							mnesia:delete(session, SessionId, write),
-							{HR, HH};
-						[] ->
-							not_found
-					end
-			end,
-			case mnesia:transaction(F) of
-				{atomic, ok} ->
+		[#session{id = SessionId, hss_realm = undefined}] = _Sessions ->
+			ResultCode = ?'DIAMETER_BASE_RESULT-CODE_SUCCESS',
+			finalize(response(ResultCode, NewData), NewData);
+		[#session{id = SessionId, hss_realm = HssRealm,
+				hss_host = HssHost}] = _Sessions->
+			NextData = NewData#statedata{hss_realm = HssRealm,
+					hss_host = HssHost},
+			send_deregister(NextData),
+			TimeoutAction = {timeout, ?TIMEOUT, send},
+			{next_state, deregister, NextData, TimeoutAction};
+		[_ | _] = Sessions ->
+			case lists:keytake(SessionId, #session.id, Sessions) of
+				{value, #session{hss_realm = undefined} = _Session, _Rest} ->
 					ResultCode = ?'DIAMETER_BASE_RESULT-CODE_SUCCESS',
-					Response = response(ResultCode, NewData),
-					ReplyAction = {reply, From, Response},
-					{stop_and_reply, shutdown, ReplyAction, NewData};
-				{atomic, {HssRealm1, HssHost1}} ->
-					NextData = NewData#statedata{hss_realm = HssRealm1,
-							hss_host = HssHost1},
-					send_deregister(NextData),
-					TimeoutAction = {timeout, ?TIMEOUT, send},
-					{next_state, deregister, NextData, TimeoutAction};
-				{atomic, not_found} ->
+					finalize(response(ResultCode, NewData), NewData);
+				{value, #session{hss_realm = HssRealm,
+						hss_host = HssHost} = _Session, Rest} ->
+					Fany = fun(#session{hss_host = undefined}) ->
+									false;
+							(#session{hss_host = _}) ->
+									true
+					end,
+					case lists:any(Fany, Rest) of
+						true ->
+							ResultCode = ?'DIAMETER_BASE_RESULT-CODE_SUCCESS',
+							finalize(response(ResultCode, NewData), NewData);
+						false ->
+							NextData = NewData#statedata{hss_realm = HssRealm,
+									hss_host = HssHost},
+							send_deregister(NextData),
+							TimeoutAction = {timeout, ?TIMEOUT, send},
+							{next_state, deregister, NextData, TimeoutAction}
+					end;
+				false ->
 					ResultCode = ?'DIAMETER_BASE_RESULT-CODE_UNKNOWN_SESSION_ID',
 					Response = response(ResultCode, NewData),
 					ReplyAction = {reply, From, Response},
-					{stop_and_reply, shutdown, ReplyAction, NewData};
-				{aborted, Reason} ->
-					error_logger:error_report(["Failed user lookup",
-							{nas_host, NasHost1}, {nas_realm, NasRealm1},
-							{imsi, IMSI1}, {identity, Identity1},
-							{session, SessionId}, {error, Reason}]),
-					ResultCode = ?'DIAMETER_BASE_RESULT-CODE_UNABLE_TO_COMPLY',
-					Response = response(ResultCode, NewData),
-					ReplyAction = {reply, From, Response},
-					{stop_and_reply, Reason, ReplyAction, NewData}
-			end
-	catch
-		_:_ ->
-			NewData = Data#statedata{request = EventContent, from = From},
+					{stop_and_reply, shutdown, ReplyAction, NewData}
+			end;
+		[] = _Sessions ->
 			ResultCode = ?'DIAMETER_BASE_RESULT-CODE_UNKNOWN_SESSION_ID',
 			Response = response(ResultCode, NewData),
 			ReplyAction = {reply, From, Response},
 			{stop_and_reply, shutdown, ReplyAction, NewData}
+	catch
+		_:_ ->
+			NewData1 = Data#statedata{request = EventContent, from = From},
+			ResultCode = ?'DIAMETER_BASE_RESULT-CODE_UNKNOWN_SESSION_ID',
+			Response = response(ResultCode, NewData1),
+			ReplyAction = {reply, From, Response},
+			{stop_and_reply, shutdown, ReplyAction, NewData1}
 	end;
 idle(info = _EventType, _EventContent, _Data) ->
 	Action = {timeout, ?TIMEOUT, timeout},
@@ -216,7 +221,7 @@ deregister(cast = _EventType,
 				= [?'DIAMETER_BASE_RESULT-CODE_SUCCESS']}} = _EventContent,
 		Data) ->
 	ResultCode = ?'DIAMETER_BASE_RESULT-CODE_SUCCESS',
-	deregister1(response(ResultCode, Data), Data);
+	finalize(response(ResultCode, Data), Data);
 deregister(cast,
 		{ok, #'3gpp_swx_SAA'{'Experimental-Result'
 				= [#'3gpp_Experimental-Result'{'Experimental-Result-Code'
@@ -231,7 +236,7 @@ deregister(cast,
 			{imsi, IMSI}, {identity, Identity}, {session, SessionId},
 			{result, ?'DIAMETER_ERROR_IDENTITY_NOT_REGISTERED'}]),
 	ResultCode = ?'DIAMETER_BASE_RESULT-CODE_SUCCESS',
-	deregister1(response(ResultCode, Data), Data);
+	finalize(response(ResultCode, Data), Data);
 deregister(cast,
 		{ok, #'3gpp_swx_SAA'{'Result-Code' = [ResultCode1]}},
 		#statedata{session_id = SessionId, imsi = IMSI,
@@ -244,7 +249,7 @@ deregister(cast,
 			{imsi, IMSI}, {identity, Identity},
 			{session, SessionId}, {result, ResultCode1}]),
 	ResultCode2 = ?'DIAMETER_BASE_RESULT-CODE_UNABLE_TO_COMPLY',
-	deregister1(response(ResultCode2, Data), Data);
+	finalize(response(ResultCode2, Data), Data);
 deregister(cast,
 		{ok, #'3gpp_swx_SAA'{'Experimental-Result'
 				= [#'3gpp_Experimental-Result'{
@@ -259,7 +264,7 @@ deregister(cast,
 			{imsi, IMSI}, {identity, Identity},
 			{session, SessionId}, {result, ResultCode1}]),
 	ResultCode2 = ?'DIAMETER_BASE_RESULT-CODE_UNABLE_TO_COMPLY',
-	deregister1(response(ResultCode2, Data), Data);
+	finalize(response(ResultCode2, Data), Data);
 deregister(cast,
 		{ok, #'diameter_base_answer-message'{
 				'Result-Code' = ResultCode1}},
@@ -273,7 +278,7 @@ deregister(cast,
 			{imsi, IMSI}, {identity, Identity},
 			{session, SessionId}, {result, ResultCode1}]),
 	ResultCode2 = ?'DIAMETER_BASE_RESULT-CODE_UNABLE_TO_COMPLY',
-	deregister1(response(ResultCode2, Data), Data);
+	finalize(response(ResultCode2, Data), Data);
 deregister(cast = _EventType, {error, Reason},
 		#statedata{session_id = SessionId, imsi = IMSI,
 				identity = Identity, nas_realm = NasRealm,
@@ -285,7 +290,7 @@ deregister(cast = _EventType, {error, Reason},
 			{imsi, IMSI}, {identity, Identity},
 			{session, SessionId}, {reason, Reason}]),
 	ResultCode2 = ?'DIAMETER_BASE_RESULT-CODE_UNABLE_TO_COMPLY',
-	deregister1(response(ResultCode2, Data), Data);
+	finalize(response(ResultCode2, Data), Data);
 deregister(info = _EventType, _EventContent, _Data) ->
 	Action = {timeout, ?TIMEOUT, timeout},
 	{keep_state_and_data, Action};
@@ -300,23 +305,9 @@ deregister(timeout, send,
 			{imsi, IMSI}, {identity, Identity},
 			{session, SessionId}]),
 	ResultCode = ?'DIAMETER_BASE_RESULT-CODE_UNABLE_TO_COMPLY',
-	deregister1(response(ResultCode, Data), Data);
+	finalize(response(ResultCode, Data), Data);
 deregister(timeout = _EventType, timeout = _EventContent, _Data) ->
 	{stop, shutdown}.
-
-%% @hidden
-deregister1(Response,
-		#statedata{session_id = SessionId, from = From} = _Data) ->
-	ReplyAction = {reply, From, Response},
-	F = fun() ->
-			mnesia:delete(session, SessionId, write)
-	end,
-	case mnesia:transaction(F) of
-		{atomic, ok} ->
-			{stop_and_reply, shutdown, ReplyAction};
-		{aborted, Reason} ->
-			{stop_and_reply, Reason, ReplyAction}
-	end.
 
 -spec terminate(Reason, State, Data) -> any()
 	when
@@ -351,6 +342,20 @@ code_change(_OldVsn, OldState, OldData, _Extra) ->
 %%----------------------------------------------------------------------
 %%  internal functions
 %%----------------------------------------------------------------------
+
+%% @hidden
+finalize(Response,
+		#statedata{session_id = SessionId, from = From} = _Data) ->
+	ReplyAction = {reply, From, Response},
+	F = fun() ->
+			mnesia:delete(session, SessionId, write)
+	end,
+	case mnesia:transaction(F) of
+		{atomic, ok} ->
+			{stop_and_reply, shutdown, ReplyAction};
+		{aborted, Reason} ->
+			{stop_and_reply, Reason, ReplyAction}
+	end.
 
 -spec response(ResultCode, Data) -> Answer
 	when

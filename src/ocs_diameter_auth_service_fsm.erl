@@ -114,9 +114,9 @@ callback_mode() ->
 %%
 init([Address, Port, Options] = _Args) ->
 	process_flag(trap_exit, true),
-	{TOptions1, SOptions1} = split_options(Options),
+	{TOptions1, SOptions1, ExtraOpts} = split_options(Options),
 	TOptions2 = transport_options(Address, Port, TOptions1),
-	SOptions2 = service_options(SOptions1),
+	SOptions2 = service_options(SOptions1, ExtraOpts),
 	SvcName = ?DIAMETER_AUTH_SERVICE(Address, Port),
 	diameter:subscribe(SvcName),
 	case diameter:start_service(SvcName, SOptions2) of
@@ -251,26 +251,29 @@ code_change(_OldVsn, OldState, OldData, _Extra) ->
 %%  internal functions
 %%----------------------------------------------------------------------
 
--spec service_options(Options) -> Options
+-spec service_options(ServiceOpts, ExtraOpts) -> Options
 	when
-		Options :: list().
-%% @doc Returns options for a DIAMETER service
+		ServiceOpts :: [diameter:service_opt()],
+		ExtraOpts :: [tuple()],
+		Options :: [diameter:service_opt()].
+%% @doc Returns options for a DIAMETER service.
 %% @hidden
-service_options(Options) ->
+service_options(ServiceOpts, ExtraOpts) ->
+	Config = maps:from_list(ExtraOpts),
 	{ok, Vsn} = application:get_key(vsn),
 	Version = list_to_integer([C || C <- Vsn, C /= $.]),
 	{ok, Hostname} = inet:gethostname(),
-	Options1 = case lists:keymember('Origin-Host', 1, Options) of
+	ServiceOpts1 = case lists:keymember('Origin-Host', 1, ServiceOpts) of
 		true ->
-			Options;
+			ServiceOpts;
 		false when length(Hostname) > 0 ->
-			[{'Origin-Host', Hostname} | Options];
+			[{'Origin-Host', Hostname} | ServiceOpts];
 		false ->
-			[{'Origin-Host', "ocs"} | Options]
+			[{'Origin-Host', "ocs"} | ServiceOpts]
 	end,
-	Options2 = case lists:keymember('Origin-Realm', 1, Options1) of
+	ServiceOpts2 = case lists:keymember('Origin-Realm', 1, ServiceOpts1) of
 		true ->
-			Options1;
+			ServiceOpts1;
 		false ->
 			OriginRealm = case inet_db:res_option(domain) of
 				S when length(S) > 0 ->
@@ -278,22 +281,22 @@ service_options(Options) ->
 				_ ->
 					"example.net"
 			end,
-			[{'Origin-Realm', OriginRealm} | Options1]
+			[{'Origin-Realm', OriginRealm} | ServiceOpts1]
 	end,
-	Options3 = case lists:keymember('Auth-Application-Id', 1, Options2) of
+	ServiceOpts3 = case lists:keymember('Auth-Application-Id', 1, ServiceOpts2) of
 		true ->
-			Options2;
+			ServiceOpts2;
 		false ->
 			ApplicationIds = [?NAS_APPLICATION_ID, ?EAP_APPLICATION_ID,
 					?STa_APPLICATION_ID, ?SWm_APPLICATION_ID,
 					?SWx_APPLICATION_ID, ?S6a_APPLICATION_ID,
 					?S6b_APPLICATION_ID],
-			[{'Auth-Application-Id', ApplicationIds} | Options2]
+			[{'Auth-Application-Id', ApplicationIds} | ServiceOpts2]
 	end,
-	Options4 = case lists:keymember('Vendor-Specific-Application-Id',
-			1, Options3) of
+	ServiceOpts4 = case lists:keymember('Vendor-Specific-Application-Id',
+			1, ServiceOpts3) of
 		true ->
-			Options3;
+			ServiceOpts3;
 		false ->
 			[{'Vendor-Specific-Application-Id',
 					[#'diameter_base_Vendor-Specific-Application-Id'{
@@ -311,15 +314,15 @@ service_options(Options) ->
 					#'diameter_base_Vendor-Specific-Application-Id'{
 							'Vendor-Id' = ?IANA_PEN_3GPP,
 							'Auth-Application-Id' = [?S6b_APPLICATION_ID]}]}
-					| Options3]
+					| ServiceOpts3]
 	end,
-	Options5 = case lists:keymember('Inband-Security-Id', 1, Options4) of
+	ServiceOpts5 = case lists:keymember('Inband-Security-Id', 1, ServiceOpts4) of
 		true ->
-			Options4;
+			ServiceOpts4;
 		false ->
-			[{'Inband-Security-Id', [0]} | Options4]
+			[{'Inband-Security-Id', [0]} | ServiceOpts4]
 	end,
-	Options5 ++ [{'Vendor-Id', ?IANA_PEN_SigScale},
+	ServiceOpts5 ++ [{'Vendor-Id', ?IANA_PEN_SigScale},
 		{'Product-Name', "SigScale AAA"},
 		{'Firmware-Revision', Version},
 		{'Supported-Vendor-Id',[?IANA_PEN_3GPP]},
@@ -343,12 +346,12 @@ service_options(Options) ->
 		{application,
 				[{alias, ?STa_APPLICATION},
 				{dictionary, ?STa_APPLICATION_DICT},
-				{module, ?STa_APPLICATION_CALLBACK},
+				{module, [?STa_APPLICATION_CALLBACK, Config]},
 				{request_errors, callback}]},
 		{application,
 				[{alias, ?SWm_APPLICATION},
 				{dictionary, ?SWm_APPLICATION_DICT},
-				{module, ?SWm_APPLICATION_CALLBACK},
+				{module, [?SWm_APPLICATION_CALLBACK, Config]},
 				{request_errors, callback}]},
 		{application,
 				[{alias, ?SWx_APPLICATION},
@@ -359,13 +362,13 @@ service_options(Options) ->
 		{application,
 				[{alias, ?S6a_APPLICATION},
 				{dictionary, ?S6a_APPLICATION_DICT},
-				{module, ?S6a_APPLICATION_CALLBACK},
+				{module, [?S6a_APPLICATION_CALLBACK, Config]},
 				{answer_errors, callback},
 				{request_errors, callback}]},
 		{application,
 				[{alias, ?S6b_APPLICATION},
 				{dictionary, ?S6b_APPLICATION_DICT},
-				{module, ?S6b_APPLICATION_CALLBACK},
+				{module, [?S6b_APPLICATION_CALLBACK, Config]},
 				{answer_errors, callback},
 				{request_errors, callback}]}].
 
@@ -408,105 +411,107 @@ transport_options1(connect, Config, TOptions) ->
 -spec split_options(Options) -> Result
 	when
 		Options :: [tuple()],
-		Result :: {TOptions, SOptions},
+		Result :: {TOptions, SOptions, ExtraOpts},
 		TOptions :: {Role, [diameter:transport_opt()]},
 		Role :: listen | connect,
-		SOptions :: [diameter:service_opt()].
-%% @doc Split `Options' list into transport and service options.
+		SOptions :: [diameter:service_opt()],
+		ExtraOpts :: list().
+%% @doc Split `Options' list into transport, service and application options.
 %% @private
 split_options(Options) ->
-	split_options(Options, [], []).
+	split_options(Options, [], [], []).
 %% @hidden
-split_options([{'Origin-Host', DiameterIdentity} = H | T], Acc1, Acc2)
+split_options([{'Origin-Host', DiameterIdentity} = H | T], Acc1, Acc2, Acc3)
 		when is_list(DiameterIdentity) ->
-	split_options(T, Acc1, [H | Acc2]);
-split_options([{'Origin-Realm', DiameterIdentity} = H | T], Acc1, Acc2)
+	split_options(T, Acc1, [H | Acc2], Acc3);
+split_options([{'Origin-Realm', DiameterIdentity} = H | T], Acc1, Acc2, Acc3)
 		when is_list(DiameterIdentity) ->
-	split_options(T, Acc1, [H | Acc2]);
-split_options([{'Host-IP-Address', Addresses} = H | T], Acc1, Acc2)
+	split_options(T, Acc1, [H | Acc2], Acc3);
+split_options([{'Host-IP-Address', Addresses} = H | T], Acc1, Acc2, Acc3)
 		when is_list(Addresses), is_tuple(hd(Addresses)) ->
-	split_options(T, Acc1, [H | Acc2]);
-split_options([{callback, _} = H | T], Acc1, Acc2) ->
-	split_options(T, Acc1, [H | Acc2]);
-split_options([{'Vendor-Id', _} | T], Acc1, Acc2) ->
-	split_options(T, Acc1, Acc2);
-split_options([{'Product-Name', _} | T], Acc1, Acc2) ->
-	split_options(T, Acc1, Acc2);
-split_options([{'Origin-State-Id', _} | T], Acc1, Acc2) ->
-	split_options(T, Acc1, Acc2);
-split_options([{'Supported-Vendor-Id', _} | T], Acc1, Acc2) ->
-	split_options(T, Acc1, Acc2);
-split_options([{'Auth-Application-Id', _} | T], Acc1, Acc2) ->
-	split_options(T, Acc1, Acc2);
-split_options([{'Acct-Application-Id', _} | T], Acc1, Acc2) ->
-	split_options(T, Acc1, Acc2);
-split_options([{'Inband-Security-Id', _} | T], Acc1, Acc2) ->
-	split_options(T, Acc1, Acc2);
-split_options([{'Vendor-Specific-Application-Id', _} | T], Acc1, Acc2) ->
-	split_options(T, Acc1, Acc2);
-split_options([{'Firmware-Revision', _} | T], Acc1, Acc2) ->
-	split_options(T, Acc1, Acc2);
-split_options([{capx_timeout, Timeout} = H | T], [], Acc2)
+	split_options(T, Acc1, [H | Acc2], Acc3);
+split_options([{callback, _} = H | T], Acc1, Acc2, Acc3) ->
+	split_options(T, Acc1, [H | Acc2], Acc3);
+split_options([{'Vendor-Id', _} | T], Acc1, Acc2, Acc3) ->
+	split_options(T, Acc1, Acc2, Acc3);
+split_options([{'Product-Name', _} | T], Acc1, Acc2, Acc3) ->
+	split_options(T, Acc1, Acc2, Acc3);
+split_options([{'Origin-State-Id', _} | T], Acc1, Acc2, Acc3) ->
+	split_options(T, Acc1, Acc2, Acc3);
+split_options([{'Supported-Vendor-Id', _} | T], Acc1, Acc2, Acc3) ->
+	split_options(T, Acc1, Acc2, Acc3);
+split_options([{'Auth-Application-Id', _} | T], Acc1, Acc2, Acc3) ->
+	split_options(T, Acc1, Acc2, Acc3);
+split_options([{'Acct-Application-Id', _} | T], Acc1, Acc2, Acc3) ->
+	split_options(T, Acc1, Acc2, Acc3);
+split_options([{'Inband-Security-Id', _} | T], Acc1, Acc2, Acc3) ->
+	split_options(T, Acc1, Acc2, Acc3);
+split_options([{'Vendor-Specific-Application-Id', _} | T], Acc1, Acc2, Acc3) ->
+	split_options(T, Acc1, Acc2, Acc3);
+split_options([{'Firmware-Revision', _} | T], Acc1, Acc2, Acc3) ->
+	split_options(T, Acc1, Acc2, Acc3);
+split_options([{capx_timeout, Timeout} = H | T], [], Acc2, Acc3)
 		when is_integer(Timeout) ->
 	% deprecated in ocs-3.4.12
-	split_options(T, {listen, [H]}, Acc2);
-split_options([{capx_timeout, Timeout} = H | T], {listen, Acc}, Acc2)
+	split_options(T, {listen, [H]}, Acc2, Acc3);
+split_options([{capx_timeout, Timeout} = H | T], {listen, Acc}, Acc2, Acc3)
 		when is_integer(Timeout) ->
 	% deprecated in ocs-3.4.12
-	split_options(T, {listen, [H | Acc]}, Acc2);
-split_options([{incoming_maxlen, MaxLength} = H | T], [], Acc2)
+	split_options(T, {listen, [H | Acc]}, Acc2, Acc3);
+split_options([{incoming_maxlen, MaxLength} = H | T], [], Acc2, Acc3)
 		when is_integer(MaxLength) ->
 	% deprecated in ocs-3.4.12
-	split_options(T, {listen, [H]}, Acc2);
-split_options([{incoming_maxlen, MaxLength} = H | T], {listen, Acc}, Acc2)
+	split_options(T, {listen, [H]}, Acc2, Acc3);
+split_options([{incoming_maxlen, MaxLength} = H | T], {listen, Acc}, Acc2, Acc3)
 		when is_integer(MaxLength) ->
 	% deprecated in ocs-3.4.12
-	split_options(T, {listen, [H | Acc]}, Acc2);
-split_options([{pool_size, PoolSize} = H | T], [], Acc2)
+	split_options(T, {listen, [H | Acc]}, Acc2, Acc3);
+split_options([{pool_size, PoolSize} = H | T], [], Acc2, Acc3)
 		when is_integer(PoolSize) ->
 	% deprecated in ocs-3.4.12
-	split_options(T, {listen, [H]}, Acc2);
-split_options([{pool_size, PoolSize} = H | T], {listen, Acc}, Acc2)
+	split_options(T, {listen, [H]}, Acc2, Acc3);
+split_options([{pool_size, PoolSize} = H | T], {listen, Acc}, Acc2, Acc3)
 		when is_integer(PoolSize) ->
 	% deprecated in ocs-3.4.12
-	split_options(T, {listen, [H | Acc]}, Acc2);
-split_options([{watchdog_timer, TwInit} = H | T], [], Acc2)
+	split_options(T, {listen, [H | Acc]}, Acc2, Acc3);
+split_options([{watchdog_timer, TwInit} = H | T], [], Acc2, Acc3)
 		when is_integer(TwInit) ->
 	% deprecated in ocs-3.4.12
-	split_options(T, {listen, [H]}, Acc2);
-split_options([{watchdog_timer, TwInit} = H | T], {listen, Acc}, Acc2)
+	split_options(T, {listen, [H]}, Acc2, Acc3);
+split_options([{watchdog_timer, TwInit} = H | T], {listen, Acc}, Acc2, Acc3)
 		when is_integer(TwInit) ->
 	% deprecated in ocs-3.4.12
-	split_options(T, {listen, [H | Acc]}, Acc2);
-split_options([{transport_module, diameter_tcp} = H | T], [], Acc2) ->
+	split_options(T, {listen, [H | Acc]}, Acc2, Acc3);
+split_options([{transport_module, diameter_tcp} = H | T], [], Acc2, Acc3) ->
 	% deprecated in ocs-3.4.12
-	split_options(T, {listen, [H]}, Acc2);
-split_options([{transport_module, diameter_tcp} = H | T], {listen, Acc}, Acc2) ->
+	split_options(T, {listen, [H]}, Acc2, Acc3);
+split_options([{transport_module, diameter_tcp} = H | T], {listen, Acc}, Acc2, Acc3) ->
 	% deprecated in ocs-3.4.12
-	split_options(T, {listen, [H | Acc]}, Acc2);
-split_options([{transport_module, diameter_sctp} = H | T], [], Acc2) ->
+	split_options(T, {listen, [H | Acc]}, Acc2, Acc3);
+split_options([{transport_module, diameter_sctp} = H | T], [], Acc2, Acc3) ->
 	% deprecated in ocs-3.4.12
-	split_options(T, {listen, [H]}, Acc2);
-split_options([{transport_module, diameter_sctp} = H | T], {listen, Acc}, Acc2) ->
+	split_options(T, {listen, [H]}, Acc2, Acc3);
+split_options([{transport_module, diameter_sctp} = H | T], {listen, Acc}, Acc2, Acc3) ->
 	% deprecated in ocs-3.4.12
-	split_options(T, {listen, [H | Acc]}, Acc2);
-split_options([{transport_config, _} = H | T], [], Acc2) ->
+	split_options(T, {listen, [H | Acc]}, Acc2, Acc3);
+split_options([{transport_config, _} = H | T], [], Acc2, Acc3) ->
 	% deprecated in ocs-3.4.12
-	split_options(T, {listen, [H]}, Acc2);
-split_options([{transport_config, _} = H | T],  {listen, Acc}, Acc2) ->
+	split_options(T, {listen, [H]}, Acc2, Acc3);
+split_options([{transport_config, _} = H | T],  {listen, Acc}, Acc2, Acc3) ->
 	% deprecated in ocs-3.4.12
-	split_options(T, {listen, [H | Acc]}, Acc2);
-split_options([{listen, Opts} | T],  Acc1, Acc2)
+	split_options(T, {listen, [H | Acc]}, Acc2, Acc3);
+split_options([{listen, Opts} | T],  Acc1, Acc2, Acc3)
 		when is_list(Acc1) ->
-	split_options(T, {listen, Opts ++ Acc1}, Acc2);
-split_options([{connect, Opts} | T],  Acc1, Acc2)
+	split_options(T, {listen, Opts ++ Acc1}, Acc2, Acc3);
+split_options([{connect, Opts} | T],  Acc1, Acc2, Acc3)
 		when is_list(Acc1) ->
-	split_options(T, {connect, Opts ++ Acc1}, Acc2);
-split_options([_H | T], Acc1, Acc2) ->
-	split_options(T, Acc1, Acc2);
-split_options([], Acc1, Acc2) when is_list(Acc1) ->
-	{{listen, Acc1}, Acc2};
-split_options([], {listen, Opts} = _Acc1, Acc2) ->
-	{{listen, Opts}, Acc2};
-split_options([], {connect, Opts} = _Acc1, Acc2) ->
-	{{connect, Opts}, Acc2}.
+	split_options(T, {connect, Opts ++ Acc1}, Acc2, Acc3);
+split_options([H | T], Acc1, Acc2, Acc3) ->
+	split_options(T, Acc1, Acc2, [H | Acc3]);
+split_options([], Acc1, Acc2, Acc3) when is_list(Acc1) ->
+	{{listen, Acc1}, Acc2, Acc3};
+split_options([], {listen, Opts} = _Acc1, Acc2, Acc3) ->
+	{{listen, Opts}, Acc2, Acc3};
+split_options([], {connect, Opts} = _Acc1, Acc2, Acc3) ->
+	{{connect, Opts}, Acc2, Acc3}.
+

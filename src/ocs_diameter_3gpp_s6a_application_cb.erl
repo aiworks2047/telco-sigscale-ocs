@@ -25,9 +25,9 @@
 -module(ocs_diameter_3gpp_s6a_application_cb).
 -copyright('Copyright (c) 2016 - 2026 SigScale Global Inc.').
 
--export([peer_up/3, peer_down/3, pick_peer/5, prepare_request/4,
-		prepare_retransmit/4, handle_answer/5, handle_error/5,
-		handle_request/3]).
+-export([peer_up/4, peer_down/4, pick_peer/6, prepare_request/5,
+			prepare_retransmit/5, handle_answer/6, handle_error/6,
+			handle_request/4]).
 
 -include_lib("diameter/include/diameter.hrl").
 -include_lib("diameter/include/diameter_gen_base_rfc6733.hrl").
@@ -60,33 +60,36 @@
 %%  The DIAMETER application callbacks
 %%----------------------------------------------------------------------
 
--spec peer_up(ServiceName, Peer, State) -> NewState
+-spec peer_up(ServiceName, Peer, State, Config) -> NewState
 	when
 		ServiceName :: diameter:service_name(),
 		Peer ::  peer(),
 		State :: state(),
+		Config :: map(),
 		NewState :: state().
 %% @doc Invoked when the peer connection is available
-peer_up(_ServiceName, _Peer, State) ->
+peer_up(_ServiceName, _Peer, State, _Config) ->
     State.
 
--spec peer_down(ServiceName, Peer, State) -> NewState
+-spec peer_down(ServiceName, Peer, State, Config) -> NewState
 	when
 		ServiceName :: diameter:service_name(),
 		Peer :: peer(),
 		State :: state(),
+		Config :: map(),
 		NewState :: state().
 %% @doc Invoked when the peer connection is not available
-peer_down(_ServiceName, _Peer, State) ->
+peer_down(_ServiceName, _Peer, State, _Config) ->
     State.
 
 -spec pick_peer(LocalCandidates, RemoteCandidates,
-		ServiceName, State, Fsm) -> Result
+		ServiceName, State, Config, Fsm) -> Result
 	when
 		LocalCandidates :: [peer()],
 		RemoteCandidates :: [peer()],
 		ServiceName :: diameter:service_name(),
 		State :: state(),
+		Config :: map(),
 		Fsm :: pid(),
 		NewState :: state(),
 		Selection :: {ok, Peer} | {Peer, NewState},
@@ -95,14 +98,15 @@ peer_down(_ServiceName, _Peer, State) ->
 %% @doc Invoked as a consequence of a call to diameter:call/4 to select
 %% a destination peer for an outgoing request.
 pick_peer([Peer | _] = _LocalCandidates, _RemoteCandidates,
-		_ServiceName, _State, _Fsm) ->
+		_ServiceName, _State, _Config, _Fsm) ->
 	{ok, Peer}.
 
--spec prepare_request(Packet, ServiceName, Peer, Fsm) -> Action
+-spec prepare_request(Packet, ServiceName, Peer, Config, Fsm) -> Action
 	when
 		Packet :: packet(),
 		ServiceName :: diameter:service_name(),
 		Peer :: peer(),
+		Config :: map(),
 		Fsm :: pid(),
 		Action :: Send | Discard | {eval_packet, Action, PostF},
 		Send :: {send, packet() | message()},
@@ -110,14 +114,16 @@ pick_peer([Peer | _] = _LocalCandidates, _RemoteCandidates,
 		Reason :: term(),
 		PostF :: diameter:evaluable().
 %% @doc Invoked to return a request for encoding and transport
-prepare_request(#diameter_packet{} = Packet, _ServiceName, _Peer, _Fsm) ->
+prepare_request(#diameter_packet{} = Packet,
+		_ServiceName, _Peer, _Config, _Fsm) ->
 	{send, Packet}.
 
--spec prepare_retransmit(Packet, ServiceName, Peer, Fsm) -> Action
+-spec prepare_retransmit(Packet, ServiceName, Peer, Config, Fsm) -> Action
 	when
 		Packet :: packet(),
 		ServiceName :: diameter:service_name(),
 		Peer :: peer(),
+		Config :: map(),
 		Fsm :: pid(),
 		Action :: Send | Discard | {eval_packet, Action, PostF},
 		Send :: {send, packet() | message()},
@@ -126,44 +132,48 @@ prepare_request(#diameter_packet{} = Packet, _ServiceName, _Peer, _Fsm) ->
 		PostF :: diameter:evaluable().
 %% @doc Invoked to return a request for encoding and retransmission.
 %% In case of peer connection is lost alternate peer is selected.
-prepare_retransmit(Packet, ServiceName, Peer, Fsm) ->
-	prepare_request(Packet, ServiceName, Peer, Fsm).
+prepare_retransmit(Packet, ServiceName, Peer, Config, Fsm) ->
+	prepare_request(Packet, ServiceName, Peer, Config, Fsm).
 
--spec handle_answer(Packet, Request, ServiceName, Peer, Fsm) -> Result
+-spec handle_answer(Packet, Request,
+		ServiceName, Peer, Config, Fsm) -> Result
 	when
 		Packet :: packet(),
 		Request :: message(),
 		ServiceName :: diameter:service_name(),
 		Peer :: peer(),
+		Config :: map(),
 		Fsm :: pid(),
 		Result :: term().
 %% @doc Invoked when an answer message is received from a peer.
 handle_answer(#diameter_packet{msg = Answer, errors = []} = _Packet,
-		_Request, _ServiceName, _Peer, Fsm) ->
+		_Request, _ServiceName, _Peer, _Config, Fsm) ->
     gen_statem:cast(Fsm, {ok, Answer});
 handle_answer(#diameter_packet{msg = Answer, errors = Errors} = _Packet,
-		Request, ServiceName, {_, Caps} = _Peer, Fsm) ->
+		Request, ServiceName, {_, Caps} = _Peer, _Config, Fsm) ->
 	errors(ServiceName, Caps, Request, Errors),
 	gen_statem:cast(Fsm, {ok, Answer}).
 
--spec handle_error(Reason, Request, ServiceName, Peer, Fsm) -> Result
+-spec handle_error(Reason, Request, ServiceName, Peer, Config, Fsm) -> Result
 	when
 		Reason :: timeout | failover | term(),
 		Request :: message(),
 		ServiceName :: diameter:service_name(),
 		Peer :: peer(),
+		Config :: map(),
 		Fsm :: pid(),
 		Result :: term().
 %% @doc Invoked when an error occurs before an answer message is received
 %% in response to an outgoing request.
-handle_error(Reason, _Request, _ServiceName, _Peer, Fsm) ->
+handle_error(Reason, _Request, _ServiceName, _Peer, _Config, Fsm) ->
     gen_statem:cast(Fsm, {error, Reason}).
 
--spec handle_request(Packet, ServiceName, Peer) -> Action
+-spec handle_request(Packet, ServiceName, Peer, Config) -> Action
 	when
 		Packet :: packet(),
 		ServiceName :: term(),
 		Peer :: peer(),
+		Config :: map(),
 		Action :: Reply | {relay, [Opt]} | discard
 			| {eval | eval_packet, Action, PostF},
 		Reply :: {reply, packet() | message()}
@@ -173,10 +183,11 @@ handle_error(Reason, _Request, _ServiceName, _Peer, Fsm) ->
 		PostF :: diameter:evaluable().
 %% @doc Invoked when a request message is received from the peer.
 handle_request(#diameter_packet{msg = Request, errors = []} = _Packet,
-		{_, IpAddress, Port} = _ServiceName, {_, Capabilities} = _Peer) ->
+		{_, IpAddress, Port} = _ServiceName, {_, Capabilities} = _Peer,
+		_Config) ->
 	{reply, process_request(IpAddress, Port, Capabilities, Request)};
 handle_request(#diameter_packet{msg = Request, errors = Errors} = _Packet,
-		ServiceName, {_, Caps} = _Peer) ->
+		ServiceName, {_, Caps} = _Peer, _Config) ->
 	errors(ServiceName, Caps, Request, Errors).
 
 %%----------------------------------------------------------------------

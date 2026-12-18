@@ -819,6 +819,8 @@ DIAMETER services may be configured with the following (optional) configuration 
 		<dd>Defines a list of subscription ID types, in order of priority, to use to find a SubscriberID to use for rating. The complete list is [imsi, msisdn, nai, sip, private] (default: [msisdn])</dd>
 	<dt>mscc_success</dt>
 		<dd>CCR level `Result-Code' is `SUCCESS' if `any' or `all' (significant) MSCC `Result-Code' is `SUCCESS'. (default: `all')</dd>
+	<dt>session_timeout</dt>
+		<dd>Value for `Session-Timeout' AVP in AAA answers.</dd>
 </dl>
 
 === RADIUS Configuration ===

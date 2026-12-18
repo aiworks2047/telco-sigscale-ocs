@@ -1,3 +1,8 @@
+Deecember 18, 2026
+------------------
+	- Supress SWx deregistration on AAA session termination when active sessions exist
+	- DIAMETER auth service option for Session-Timeout AVP in AAA answers
+
 Deecember 15, 2026
 ------------------
 	- DIAMETER accounting service option for MSCC Result-Code combination logic
